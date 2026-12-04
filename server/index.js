@@ -62,6 +62,38 @@ function normalizePhone(raw) {
   return String(raw || '').replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (c) => map[c] || c).replace(/[^\d]/g, '');
 }
 const validPhone = (d) => d.length >= 7 && d.length <= 15;
+// the same number arrives as 0994857753, 249994857753 or +249 99 485 7753.
+// One canonical local form is stored, so all three find the same account.
+function canonicalPhone(raw) {
+  const d = normalizePhone(raw);
+  if (d.startsWith('249') && d.length >= 11) return `0${d.slice(3)}`;
+  return d;
+}
+
+// repeated wrong passwords: after five misses the same IP + account waits five minutes.
+const LOGIN_MAX_FAILS = 5;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_LOCK_MS = 5 * 60 * 1000;
+const loginFails = new Map();
+const requestHits = new Map();
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
+function loginLockSeconds(key) {
+  const rec = loginFails.get(key);
+  if (!rec || !rec.until) return 0;
+  const left = rec.until - Date.now();
+  return left > 0 ? Math.ceil(left / 1000) : 0;
+}
+function noteLoginFail(key) {
+  const now = Date.now();
+  const rec = loginFails.get(key) || { count: 0, first: now, until: 0 };
+  if (now - rec.first > LOGIN_WINDOW_MS) { rec.count = 0; rec.first = now; rec.until = 0; }
+  rec.count += 1;
+  if (rec.count >= LOGIN_MAX_FAILS) rec.until = now + LOGIN_LOCK_MS;
+  loginFails.set(key, rec);
+  if (loginFails.size > 5000) loginFails.clear();
+}
+const clearLoginFails = (key) => loginFails.delete(key);
+const tooManyLogins = (res, wait) => json(res, 429, { error: 'too_many_attempts', message: `محاولات دخول كتيرة. استنى ${Math.ceil(wait / 60)} دقيقة وجرب تاني.` });
 
 function auth(req) {
   const header = req.headers.authorization || '';
@@ -345,8 +377,8 @@ async function api(req, res, pathname, query) {
 
   if (pathname === '/api/auth/signup' && method === 'POST') {
     const body = await readBody(req);
-    const name = String(body.name || '').trim();
-    const phone = normalizePhone(body.phone);
+    const name = String(body.name || '').trim().slice(0, 60);
+    const phone = canonicalPhone(body.phone);
     const password = String(body.password || '');
     if (name.length < 2) return json(res, 400, { error: 'name_required', message: 'الاسم مطلوب' });
     if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
@@ -382,13 +414,21 @@ async function api(req, res, pathname, query) {
     const kind = body.kind === 'broadcaster_application' ? 'broadcaster_application' : body.kind === 'block_appeal' ? 'block_appeal' : null;
     if (!kind) return json(res, 400, { error: 'bad_kind', message: 'نوع الطلب غير معروف' });
     const name = String(body.name || '').trim().slice(0, 80);
-    const phone = normalizePhone(body.phone);
+    const phone = canonicalPhone(body.phone);
     const message = String(body.message || '').trim().slice(0, 1500);
     if (name.length < 2) return json(res, 400, { error: 'name_required', message: 'اكتب اسمك' });
     if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
     if (message.length < 5) return json(res, 400, { error: 'message_short', message: 'اكتب رسالتك للإدارة' });
     const recent = (await db.prepare("SELECT COUNT(*) c FROM admin_requests WHERE phone = ? AND created_at >= datetime('now', '-1 hour')").get(phone)).c;
     if (recent >= 3) return json(res, 429, { error: 'too_many', message: 'وصلتنا رسائلك. استنى شوية.' });
+    // anonymous form: a handful an hour per address is plenty
+    const ip = clientIp(req);
+    const ipHits = requestHits.get(ip) || [];
+    const fresh = ipHits.filter((t) => Date.now() - t < 60 * 60 * 1000);
+    if (fresh.length >= 5) { requestHits.set(ip, fresh); return json(res, 429, { error: 'too_many_ip', message: 'وصلتنا رسائل كتيرة من نفس الاتصال. جرب بعد شوية.' }); }
+    fresh.push(Date.now());
+    requestHits.set(ip, fresh);
+    if (requestHits.size > 5000) requestHits.clear();
     const customer = await db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone);
     await db.prepare('INSERT INTO admin_requests(kind, name, phone, message, device_id, customer_id) VALUES(?, ?, ?, ?, ?, ?)')
       .run(kind, name, phone, message, deviceOf(req, body) || null, customer ? customer.id : null);
@@ -399,15 +439,19 @@ async function api(req, res, pathname, query) {
     const body = await readBody(req);
     const wantedRole = String(body.role || '').trim();
     const password = String(body.password || '');
+    const gateKey = `${clientIp(req)}|${wantedRole === 'admin' ? String(body.username || '').trim().toLowerCase() : canonicalPhone(body.phone)}`;
+    const locked = loginLockSeconds(gateKey);
+    if (locked) return tooManyLogins(res, locked);
     if (wantedRole === 'admin') {
       const username = String(body.username || '').trim();
       const row = await db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
-      if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'بيانات الدخول ما صحيحة' });
+      if (!row || !verifyPassword(password, row.password_hash)) { noteLoginFail(gateKey); await new Promise((r) => setTimeout(r, 350)); return json(res, 401, { error: 'bad_credentials', message: 'بيانات الدخول ما صحيحة' }); }
       if (row.active === 0) return json(res, 403, { error: 'account_disabled', message: 'الحساب ده موقوف' });
+      clearLoginFails(gateKey);
       const scope = row.role === 'supervisor' ? 'supervisor' : 'admin';
       return json(res, 200, { token: signToken({ role: 'admin', id: row.id, scope }), user: { id: row.id, name: row.name || row.username, username: row.username, role: 'admin', scope } });
     }
-    const phone = normalizePhone(body.phone);
+    const phone = canonicalPhone(body.phone);
     // One login for everybody: the account decides which screen opens. A caller that
     // names a role (the old app builds, the tests) still gets that role only.
     let role = wantedRole === 'broadcaster' || wantedRole === 'customer' ? wantedRole : null;
@@ -415,7 +459,7 @@ async function api(req, res, pathname, query) {
     if (role) {
       const table = role === 'broadcaster' ? 'broadcasters' : 'customers';
       row = await db.prepare(`SELECT * FROM ${table} WHERE phone = ?`).get(phone);
-      if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' });
+      if (!row || !verifyPassword(password, row.password_hash)) { noteLoginFail(gateKey); await new Promise((r) => setTimeout(r, 350)); return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' }); }
     } else {
       const customer = await db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone);
       if (customer && verifyPassword(password, customer.password_hash)) { role = 'customer'; row = customer; }
@@ -423,8 +467,9 @@ async function api(req, res, pathname, query) {
         const bc = await db.prepare('SELECT * FROM broadcasters WHERE phone = ?').get(phone);
         if (bc && verifyPassword(password, bc.password_hash)) { role = 'broadcaster'; row = bc; }
       }
-      if (!role) return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' });
+      if (!role) { noteLoginFail(gateKey); await new Promise((r) => setTimeout(r, 350)); return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' }); }
     }
+    clearLoginFails(gateKey);
     if (role === 'customer' && (row.blocked || await phoneIsBlocked(row.phone))) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
     if (role === 'customer' && (await deviceIsBlocked(deviceOf(req, body)))) return json(res, 403, { error: 'device_blocked', message: 'الجهاز ده محظور. كلم الإدارة.' });
     if (role === 'customer') await rememberDevice(row.id, deviceOf(req, body));
@@ -525,7 +570,8 @@ async function api(req, res, pathname, query) {
     const bcRow = await db.prepare('SELECT display_only FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
     if (bcRow && bcRow.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     const body = await readBody(req);
-    const kind = body.kind === 'voice' ? 'voice' : 'text';
+    const kind = body.kind === undefined || body.kind === null || body.kind === '' ? 'text' : String(body.kind);
+    if (!['text', 'voice'].includes(kind)) return json(res, 400, { error: 'bad_kind', message: 'نوع الرسالة غير معروف' });
 
     if (kind === 'text') {
       const text = String(body.text || '').trim();
@@ -591,6 +637,10 @@ async function api(req, res, pathname, query) {
     if (broadcaster && broadcaster.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     if (!broadcaster || !broadcaster.active) return json(res, 409, { error: 'broadcaster_inactive', message: 'المبث مش متاح حالياً' });
     const pkgs = await packagesFor(conv.broadcaster_id);
+    if (body.package_id !== undefined && body.package_id !== null && body.package_id !== '') {
+      const wanted = pkgs.find((p) => p.id === Number(body.package_id));
+      if (!wanted) return json(res, 400, { error: 'package_not_found', message: 'الباقة دي ما موجودة. اختار باقة من القايمة.' });
+    }
     const chosen = pkgs.find((p) => p.id === Number(body.package_id)) || pkgs.find((p) => p.minutes === Number(body.minutes)) || pkgs[0];
     if (!chosen) return json(res, 409, { error: 'no_packages', message: 'المبث ما عندو باقات. كلم الإدارة.' });
     const q = { minutes: chosen.minutes, pricePerMinute: Math.round(chosen.price / chosen.minutes), total: chosen.price, currency: broadcaster.currency || await getSetting('currency', 'SDG') };
@@ -821,7 +871,7 @@ async function api(req, res, pathname, query) {
       const bio = String(body.bio || '').trim();
       const active = body.active === false ? 0 : 1;
       const displayOnly = (body.display_only ?? body.displayOnly) ? 1 : 0;
-      let phone = normalizePhone(body.phone);
+      let phone = canonicalPhone(body.phone);
       const price = Number(body.price_per_minute || body.pricePerMinute || 1500);
       // an advertising profile has no real line and no way in: the password is random
       // and never handed out, so nobody can log in as it
@@ -853,7 +903,7 @@ async function api(req, res, pathname, query) {
       const active = body.active !== undefined ? (body.active ? 1 : 0) : row.active;
       const displayOnly = (body.display_only ?? body.displayOnly) !== undefined
         ? ((body.display_only ?? body.displayOnly) ? 1 : 0) : (row.display_only ? 1 : 0);
-      let phone = body.phone !== undefined ? normalizePhone(body.phone) : row.phone;
+      let phone = body.phone !== undefined ? canonicalPhone(body.phone) : row.phone;
       const price = body.price_per_minute !== undefined || body.pricePerMinute !== undefined
         ? Number(body.price_per_minute ?? body.pricePerMinute) : row.price_per_minute;
       if (displayOnly) {
@@ -1160,8 +1210,19 @@ function serveApk(req, res) {
   fs.createReadStream(APK_PATH).pipe(res);
 }
 
+// Basic hardening on every response. The app loads only its own files; the start page
+// embeds the explainer video in a frame, so frames stay allowed from self and youtube.
+function securityHeaders(res) {
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('x-frame-options', 'SAMEORIGIN');
+  res.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
+  res.setHeader('permissions-policy', 'camera=(self), microphone=(self), geolocation=()');
+  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
+}
+
 function makeServer(kind) {
   return http.createServer(async (req, res) => {
+    securityHeaders(res);
     const parsed = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = parsed.pathname;
     try {
@@ -1177,7 +1238,13 @@ function makeServer(kind) {
       if (pathname.startsWith('/room')) { serveStatic(path.join(WEB_DIR, 'broadcaster'), pathname.replace(/^\/room/, '') || '/', res); return; }
       serveStatic(path.join(WEB_DIR, 'customer'), pathname, res);
     } catch (err) {
-      if (!res.headersSent) json(res, 500, { error: 'server_error', message: String(err.message || err) });
+      const raw = String((err && err.message) || err);
+      if (res.headersSent) return;
+      if (raw === 'bad_json') return json(res, 400, { error: 'bad_json', message: 'الطلب غير صالح' });
+      if (raw === 'body_too_large') return json(res, 413, { error: 'too_large', message: 'الملف كبير شديد' });
+      if (/unique constraint|duplicate key|UNIQUE constraint/i.test(raw)) return json(res, 409, { error: 'duplicate', message: 'البيانات دي موجودة قبل كده' });
+      console.error('request failed:', raw);
+      return json(res, 500, { error: 'server_error', message: 'حصلت مشكلة عندنا. جرب تاني بعد شوية.' });
     }
   });
 }

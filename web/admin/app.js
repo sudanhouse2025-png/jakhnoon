@@ -94,10 +94,11 @@ async function show(view) {
 }
 
 async function renderDashboard() {
-  const [s, a] = await Promise.all([api.req('/api/admin/stats'), api.req('/api/admin/agreements')]);
+  const [s, a, b] = await Promise.all([api.req('/api/admin/stats'), api.req('/api/admin/agreements'), api.req('/api/admin/broadcasters').catch(() => ({ broadcasters: [] }))]);
   state.stats = s.stats;
   state.agreements = a.agreements;
   const pending = a.agreements.filter((x) => x.status === 'payment_submitted');
+  const testAccounts = (b.broadcasters || []).filter((x) => isTestAccount(x.name));
   const [settingsRes, usageRes] = await Promise.all([
     api.req('/api/admin/settings').catch(() => ({ settings: {} })),
     api.req('/api/admin/usage').catch(() => ({ usage: null }))
@@ -127,6 +128,7 @@ async function renderDashboard() {
       <div class="muted small" id="usage-line" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">${usageLine(cleanup.usage)}</div>
       <div id="cleanup-msg"></div>
     </div>
+    ${testAccounts.length ? `<div class="notice bad" style="margin-top:16px">حسابات فحص لسه موجودة: <b>${testAccounts.map((x) => escapeHtml(x.name)).join(' · ')}</b> — تشيلها قبل الإطلاق.</div>` : ''}
     <div id="action-msg"></div>
     <div class="section"><h3>بانتظار المراجعة</h3><span class="count">${pending.length}</span></div>
     ${pending.length ? pending.map(transferCard).join('') : `<div class="empty">ما في تحويلات بانتظار المراجعة.</div>`}
@@ -183,6 +185,11 @@ function wireCleanup(cleanup) {
     btn.textContent = 'امسح القديم الآن';
     btn.style.opacity = 1;
   };
+}
+
+// accounts made for testing: flagged in the panel so they get removed before launch
+function isTestAccount(name) {
+  return /فحص|تجريبي|بروفايل تجريبي/.test(String(name || ''));
 }
 
 function transferCard(a) {
@@ -281,7 +288,7 @@ async function renderBroadcasters() {
       <tbody>
         ${data.broadcasters.map((b) => `
           <tr>
-            <td><strong>${escapeHtml(b.name)}</strong>${b.displayOnly ? ' <span class="badge warn">إعلاني</span>' : ''}</td>
+            <td><strong>${escapeHtml(b.name)}</strong>${b.displayOnly ? ' <span class="badge warn">إعلاني</span>' : ''}${isTestAccount(b.name) ? ' <span class="badge bad">حساب فحص</span>' : ''}</td>
             <td style="direction:ltr;text-align:right">${b.displayOnly ? '<span class="muted">—</span>' : escapeHtml(b.phone)}</td>
             <td style="max-width:320px"><div class="small muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${escapeHtml(b.bio || '—')}</div></td>
             <td class="small">${(b.packages || []).map((p) => `${p.minutes}د · ${money(p.price, b.currency)}`).join('<br>') || '—'}</td>

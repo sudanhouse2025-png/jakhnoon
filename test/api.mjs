@@ -429,6 +429,38 @@ const setVideo = await req('/api/admin/settings', { method: 'POST', token: admin
 const infoVideo = await req('/api/public/info');
 check('the admin sets the explainer video and the page can read it', setVideo.status === 200 && infoVideo.data.explainerVideo === 'https://youtu.be/dQw4w9WgXcQ');
 
+// --- hardening: +249 numbers, brute force, spam, bad input, headers ---
+const plusLogin = await req('/api/auth/login', { method: 'POST', body: { phone: '+249 99 988 8777', password: 'secret123' } });
+check('a +249 number logs into the same account', plusLogin.status === 200 && plusLogin.data.user.phone === '0999888777', JSON.stringify(plusLogin.data).slice(0, 120));
+
+const badJson = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops' });
+check('broken json is a clean 400, not a crash', badJson.status === 400 && (await badJson.json()).error === 'bad_json');
+
+const badKind = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'video', text: 'x' } });
+check('an unknown message kind is refused', badKind.status === 400 && badKind.data.error === 'bad_kind');
+const badPkg = await req(`/api/conversations/${convId}/agree`, { method: 'POST', token: custToken, body: { package_id: 999999 } });
+check('a package id that does not exist is refused', badPkg.status === 400 && badPkg.data.error === 'package_not_found', JSON.stringify(badPkg.data));
+
+const longName = await req('/api/auth/signup', { method: 'POST', body: { name: 'x'.repeat(200), phone: '0900001234', password: 'secret123' } });
+check('a very long name is cut to a sane length', longName.status === 201 && longName.data.user.name.length === 60, `len=${longName.data.user?.name?.length}`);
+
+const page = await fetch(`${BASE}/`);
+check('security headers are on the page', page.headers.get('x-content-type-options') === 'nosniff' && !!page.headers.get('content-security-policy') && page.headers.get('x-frame-options') === 'SAMEORIGIN');
+
+// the same address cannot hammer the anonymous form
+let lastRequest = null;
+for (let i = 0; i < 6; i++) lastRequest = await req('/api/requests', { method: 'POST', body: { kind: 'broadcaster_application', name: `متقدم ${i}`, phone: `09120000${i}0`, message: 'عايز أشتغل مبث في التطبيق' } });
+check('the anonymous request form is rate limited per address', lastRequest.status === 429, JSON.stringify(lastRequest.data));
+
+// five wrong passwords, then the account waits
+const brutePhone = '0977000111';
+await req('/api/auth/signup', { method: 'POST', body: { name: 'هدف الفحص', phone: brutePhone, password: 'rightpass1' } });
+let lastTry = null;
+for (let i = 0; i < 6; i++) lastTry = await req('/api/auth/login', { method: 'POST', body: { phone: brutePhone, password: `wrong${i}` } });
+check('repeated wrong passwords get locked out', lastTry.status === 429 && lastTry.data.error === 'too_many_attempts', JSON.stringify(lastTry.data));
+const rightWhileLocked = await req('/api/auth/login', { method: 'POST', body: { phone: brutePhone, password: 'rightpass1' } });
+check('the lockout also stops the right password for a while', rightWhileLocked.status === 429);
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 process.exit(failed.length ? 1 : 0);
