@@ -1215,7 +1215,8 @@ ready.then(async () => {
     }
   });
 
-  const singlePort = process.env.SINGLE_PORT === '1' || ADMIN_PORT === PORT;
+  // one port is the only thing a PaaS gives us, so a hosted database implies single port
+  const singlePort = process.env.SINGLE_PORT === '1' || ADMIN_PORT === PORT || !!process.env.DATABASE_URL;
   if (singlePort) {
     console.log(`admin on http://localhost:${PORT}/admin/`);
   } else {

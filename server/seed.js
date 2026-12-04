@@ -6,7 +6,8 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
   const adminCount = (await db.prepare('SELECT COUNT(*) AS c FROM admins').get()).c;
   if (adminCount === 0) {
     // no known default on a live app: production must supply the first admin password
-    const adminPassword = process.env.JAKHNOON_ADMIN_PASSWORD || (process.env.NODE_ENV === 'production' ? null : 'jakhnoon123');
+    const hosted = !!process.env.DATABASE_URL || process.env.NODE_ENV === 'production';
+    const adminPassword = process.env.JAKHNOON_ADMIN_PASSWORD || (hosted ? null : 'jakhnoon123');
     if (!adminPassword) throw new Error('JAKHNOON_ADMIN_PASSWORD must be set before the first production boot');
     await db.prepare('INSERT INTO admins(username, password_hash) VALUES(?, ?)').run('admin', hashPassword(adminPassword));
   }
@@ -26,7 +27,8 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
 
   // Sample broadcasters and a demo customer are for development only: a live app
   // must not open with four fake accounts whose password is 123456.
-  if (process.env.SEED_SAMPLES === '1' || process.env.NODE_ENV !== 'production') {
+  const hosted = !!process.env.DATABASE_URL || process.env.NODE_ENV === 'production';
+  if (process.env.SEED_SAMPLES === '1' || !hosted) {
     const bcCount = (await db.prepare('SELECT COUNT(*) AS c FROM broadcasters').get()).c;
     if (bcCount === 0) {
       const rows = [
