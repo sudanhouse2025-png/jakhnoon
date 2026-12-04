@@ -145,7 +145,8 @@ CREATE TABLE IF NOT EXISTS agreements (
 );
 CREATE TABLE IF NOT EXISTS device_tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  broadcaster_id INTEGER NOT NULL,
+  owner_role TEXT NOT NULL DEFAULT 'broadcaster',
+  owner_id INTEGER NOT NULL,
   token TEXT NOT NULL UNIQUE,
   platform TEXT NOT NULL DEFAULT 'android',
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))

@@ -468,7 +468,12 @@ check('a broadcaster saves its push token', pushSave.status === 200, JSON.string
 const pushAgain = await req('/api/push/token', { method: 'POST', token: bcToken, body: { token: PUSH_TOKEN } });
 check('saving the same token twice is fine', pushAgain.status === 200);
 const pushAsCustomer = await req('/api/push/token', { method: 'POST', token: custToken, body: { token: 'fcm_other_token_1234567890' } });
-check('only a broadcaster can register a push token', pushAsCustomer.status === 401);
+check('a customer registers a push token too', pushAsCustomer.status === 200);
+const pushAsAdmin = await req('/api/push/token', { method: 'POST', token: adminToken, body: { token: 'fcm_admin_token_1234567890' } });
+check('an admin account has no device token', pushAsAdmin.status === 401);
+// the broadcaster replying is what wakes the customer's phone
+const bcReply = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: bcToken, body: { kind: 'text', text: 'أهلاً بيك، أنا موجودة.' } });
+check('a broadcaster reply still goes through with the customer token saved', bcReply.status === 201 && !bcReply.data.blocked);
 const pushShort = await req('/api/push/token', { method: 'POST', token: bcToken, body: { token: 'short' } });
 check('a junk token is refused', pushShort.status === 400 && pushShort.data.error === 'bad_token');
 const pushDel = await req('/api/push/token', { method: 'DELETE', token: bcToken, body: { token: PUSH_TOKEN } });

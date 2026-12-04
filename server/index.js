@@ -371,12 +371,12 @@ async function fcmAccount() {
   return fcmAccountCache.account;
 }
 
-// One push per device the broadcaster signed in on. Tokens FCM rejects are dropped.
-async function pushToBroadcaster(broadcasterId, { title, body, data }) {
+// One push per device that account signed in on. Tokens FCM rejects are dropped.
+async function pushToOwner(ownerRole, ownerId, { title, body, data }) {
   try {
     const account = await fcmAccount();
     if (!account) return { sent: 0, reason: 'no_service_account' };
-    const rows = await db.prepare('SELECT token FROM device_tokens WHERE broadcaster_id = ?').all(Number(broadcasterId));
+    const rows = await db.prepare('SELECT token FROM device_tokens WHERE owner_role = ? AND owner_id = ?').all(ownerRole, Number(ownerId));
     let sent = 0;
     for (const row of rows) {
       const res = await fcm.send(account, { token: row.token, title, body, data });
@@ -390,6 +390,9 @@ async function pushToBroadcaster(broadcasterId, { title, body, data }) {
     return { sent: 0, reason: 'error' };
   }
 }
+
+const pushToBroadcaster = (id, msg) => pushToOwner('broadcaster', id, msg);
+const pushToCustomer = (id, msg) => pushToOwner('customer', id, msg);
 
 // the words a broadcaster sees in the shade, per kind of event
 const PUSH_COPY = {
@@ -538,22 +541,21 @@ async function api(req, res, pathname, query) {
 
   // the phone's push token, tied to the broadcaster account that just signed in
   if (pathname === '/api/push/token' && method === 'POST') {
-    if (!requireRole(ctx, 'broadcaster')) return json(res, 401, { error: 'unauthorized' });
+    if (!ctx || !['customer', 'broadcaster'].includes(ctx.role)) return json(res, 401, { error: 'unauthorized' });
     const body = await readBody(req);
     const token = String(body.token || '').trim();
     if (token.length < 20 || token.length > 4096) return json(res, 400, { error: 'bad_token', message: 'توكن الجهاز غير صالح' });
-    await db.prepare('DELETE FROM device_tokens WHERE token = ? AND broadcaster_id <> ?').run(token, ctx.id);
-    const existing = await db.prepare('SELECT id FROM device_tokens WHERE token = ?').get(token);
-    if (existing) await db.prepare("UPDATE device_tokens SET broadcaster_id = ?, updated_at = datetime('now') WHERE token = ?").run(ctx.id, token);
-    else await db.prepare('INSERT INTO device_tokens(broadcaster_id, token) VALUES(?, ?)').run(ctx.id, token);
+    // one phone, one account: signing in as someone else moves the token over
+    await db.prepare('DELETE FROM device_tokens WHERE token = ?').run(token);
+    await db.prepare('INSERT INTO device_tokens(owner_role, owner_id, token) VALUES(?, ?, ?)').run(ctx.role, ctx.id, token);
     return json(res, 200, { ok: true });
   }
   if (pathname === '/api/push/token' && method === 'DELETE') {
-    if (!requireRole(ctx, 'broadcaster')) return json(res, 401, { error: 'unauthorized' });
+    if (!ctx || !['customer', 'broadcaster'].includes(ctx.role)) return json(res, 401, { error: 'unauthorized' });
     const body = await readBody(req).catch(() => ({}));
     const token = String(body.token || '').trim();
-    if (token) await db.prepare('DELETE FROM device_tokens WHERE token = ? AND broadcaster_id = ?').run(token, ctx.id);
-    else await db.prepare('DELETE FROM device_tokens WHERE broadcaster_id = ?').run(ctx.id);
+    if (token) await db.prepare('DELETE FROM device_tokens WHERE token = ? AND owner_role = ? AND owner_id = ?').run(token, ctx.role, ctx.id);
+    else await db.prepare('DELETE FROM device_tokens WHERE owner_role = ? AND owner_id = ?').run(ctx.role, ctx.id);
     return json(res, 200, { ok: true });
   }
 
@@ -661,6 +663,7 @@ async function api(req, res, pathname, query) {
       const view = messageView(row, ctx.role);
       broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
       if (ctx.role === 'customer') notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'message', conversationId: conv.id, text: 'رسالة جديدة من عميل', preview: text.slice(0, 60) });
+      if (ctx.role === 'broadcaster') pushToCustomer(conv.customer_id, { title: 'رد من المبث', body: text.slice(0, 120) || 'وصلك رد جديد.', data: { open: 'room', conversation_id: conv.id } });
       return json(res, 201, { message: view });
     }
 
@@ -684,6 +687,7 @@ async function api(req, res, pathname, query) {
     const view = messageView(row, ctx.role);
     broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
     if (ctx.role === 'customer') notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'message', conversationId: conv.id, text: 'تسجيل صوتي جديد من عميل' });
+    if (ctx.role === 'broadcaster') pushToCustomer(conv.customer_id, { title: 'رد صوتي من المبث', body: 'وصلك تسجيل صوتي جديد.', data: { open: 'room', conversation_id: conv.id } });
     return json(res, 201, { message: view });
   }
 
@@ -1085,6 +1089,9 @@ async function api(req, res, pathname, query) {
         .run(status, decision === 'approve' ? 'paid' : 'rejected', note, id);
       const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
+      pushToCustomer(updated.customer_id, decision === 'approve'
+        ? { title: 'تم تأكيد الدفع', body: `وصلنا مبلغ طلبك ${updated.reference}. بنجهز المكالمة.`, data: { open: 'room', conversation_id: updated.conversation_id } }
+        : { title: 'التحويل ما اتقبلش', body: 'راجع طلبك أو كلم الإدارة من شاشة الدعم.', data: { open: 'room', conversation_id: updated.conversation_id } });
       return json(res, 200, { agreement: agreementView(updated) });
     }
 
@@ -1103,6 +1110,7 @@ async function api(req, res, pathname, query) {
         .run(status, on ? 1 : 0, id);
       const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
+      if (on) pushToCustomer(updated.customer_id, { title: 'المكالمة جاهزة', body: 'المبث جاهز. افتح المحادثة وابدأ المكالمة.', data: { open: 'room', conversation_id: updated.conversation_id } });
       return json(res, 200, { agreement: agreementView(updated) });
     }
 

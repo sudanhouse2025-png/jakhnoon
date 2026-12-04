@@ -20,11 +20,28 @@ function mount(html) { root.innerHTML = html; }
 function qs(sel) { return root.querySelector(sel); }
 function qsa(sel) { return Array.from(root.querySelectorAll(sel)); }
 
+// Push: the shell hands over the phone's Firebase token and we tie it to this
+// customer account, so a reply, a confirmed payment or a ready call reaches the phone
+// even with the app closed.
+function sendPushToken(token) {
+  if (!token) return;
+  api.req('/api/push/token', { method: 'POST', body: { token } }).catch(() => {});
+}
+
+function wirePush() {
+  window.JK_onFcmToken = sendPushToken;
+  window.JK_openRoom = () => { if (api.token()) renderHome(); };
+  try {
+    if (window.JKNative && window.JKNative.getFcmToken) sendPushToken(window.JKNative.getFcmToken());
+  } catch {}
+}
+
 async function boot() {
   if (!api.token()) return renderAuth();
   try {
     const me = await api.req('/api/auth/me');
     state.user = me.user;
+    wirePush();
     await loadBroadcasters();
     renderHome();
   } catch (err) {
@@ -191,6 +208,7 @@ function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
         api.setSession(data.token, data.user);
       }
       state.user = api.user();
+      wirePush();
       await loadBroadcasters();
       renderHome();
     } catch (err) {
@@ -220,7 +238,11 @@ function renderHome() {
     <div id="social"></div>
   `);
   paintSocial();
-  qs('#logout').onclick = () => { api.clear(); state.user = null; renderAuth(); };
+  qs('#logout').onclick = async () => {
+    // a signed-out phone must stop getting pushes for this account
+    try { const t = window.JKNative && window.JKNative.getFcmToken ? window.JKNative.getFcmToken() : ''; await api.req('/api/push/token', { method: 'DELETE', body: { token: t || '' } }); } catch {}
+    api.clear(); state.user = null; renderAuth();
+  };
   qs('#support').onclick = () => renderSupport();
   qsa('[data-tab]').forEach((b) => b.onclick = () => { state.tab = b.dataset.tab; renderHome(); });
   if (state.tab === 'broadcasters') renderBroadcasters();
