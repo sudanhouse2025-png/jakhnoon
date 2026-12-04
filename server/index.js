@@ -1205,7 +1205,7 @@ ready.then(async () => {
   purgeExpired().catch((err) => console.error('purge failed', err.message));
   setInterval(() => { purgeExpired().catch((err) => console.error('purge failed', err.message)); }, 5 * 60 * 1000).unref();
 
-  appServer.listen(PORT, () => console.log(`app on http://localhost:${PORT}`));
+  appServer.listen(PORT, '0.0.0.0', () => console.log(`app on http://0.0.0.0:${PORT}`));
   adminServer.on('upgrade', (req, socket, head) => {
     const { pathname } = new URL(req.url, 'http://localhost');
     if (pathname === '/ws-call') {
@@ -1219,7 +1219,7 @@ ready.then(async () => {
   if (singlePort) {
     console.log(`admin on http://localhost:${PORT}/admin/`);
   } else {
-    adminServer.listen(ADMIN_PORT, () => console.log(`admin on http://localhost:${ADMIN_PORT}`));
+    adminServer.listen(ADMIN_PORT, '0.0.0.0', () => console.log(`admin on http://0.0.0.0:${ADMIN_PORT}`));
   }
 }).catch((err) => {
   console.error('startup failed:', err);

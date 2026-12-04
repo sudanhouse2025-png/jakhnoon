@@ -27,7 +27,26 @@ The first admin is `admin`, and its password comes from `JAKHNOON_ADMIN_PASSWORD
 Production refuses to start without it (no known default on a live app); local runs fall back to
 `jakhnoon123`. Sample broadcasters are seeded only outside production or with `SEED_SAMPLES=1`.
 
-## Render (free)
+## EthioDeploy (free, no card) - the current host
+
+Their docs: https://ethiodeploy.com/deploy/nodejs . They detect `package.json`, run `npm ci`, then
+`npm start`, and expect the app to listen on `0.0.0.0` using `PORT` (both already done).
+
+1. https://ethiodeploy.com -> Sign in with GitHub (his account, sudanhouse2025-png).
+2. Authorize the EthioDeploy GitHub app and give it access to the `jakhnoon` repo only.
+3. Dashboard -> New Project -> pick `jakhnoon` -> Deploy.
+4. Settings -> Environment: add
+   - `NODE_ENV=production` (also skips dev dependencies at build time)
+   - `SINGLE_PORT=1`
+   - `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_BUCKET=jakhnoon-files`
+   - `JAKHNOON_ADMIN_PASSWORD`
+   - `DATA_DIR=/tmp/jakhnoon`
+5. Redeploy so the new variables are picked up.
+
+Free plan: one project, 256 MB RAM, half a core, sleeps after 30 minutes idle and wakes on the next
+request, free `*.ethiodeploy.app` subdomain, custom domains on Pro ($10/mo).
+
+## Render (free, needs a card at signup)
 
 1. https://dashboard.render.com → **New → Web Service** → **Deploy from a Git repository** →
    paste `https://github.com/sudanhouse2025-png/jakhnoon`.
