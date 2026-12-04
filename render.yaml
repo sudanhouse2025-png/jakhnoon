@@ -1,0 +1,15 @@
+# Render blueprint. NOTE: the free plan has an ephemeral disk, so the SQLite file
+# and the uploaded voice/receipt files are wiped on every deploy or restart.
+# A persistent disk needs a paid instance, or point DATA_DIR at a mounted volume.
+services:
+  - type: web
+    name: jakhnoon
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    envVars:
+      - key: SINGLE_PORT
+        value: "1"
+      - key: DATA_DIR
+        value: /var/data

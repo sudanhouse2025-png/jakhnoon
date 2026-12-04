@@ -1,0 +1,7 @@
+.chat-head{display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(255,255,255,.94);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}
+.chat-head .name{font-weight:800;font-size:var(--fs-15)}
+.chat-head .sub{font-size:var(--fs-11);color:var(--muted);font-weight:600}
+.call-btn{padding:10px 15px;border-radius:12px;background:linear-gradient(180deg,var(--blue-500),var(--blue-600));color:#fff;font-weight:800;font-size:var(--fs-12);box-shadow:0 8px 16px -10px rgba(31,91,216,.95)}
+.agr-strip{padding:10px 14px;background:linear-gradient(180deg,#fffaf2,#fff6ea);color:#8a4e06;font-size:var(--fs-12);font-weight:700;text-align:center;border-bottom:1px solid var(--orange-100)}
+.banner{margin:0 var(--s3) var(--s2);padding:11px 14px;border-radius:var(--r-md);background:var(--red-50);color:var(--red);font-size:var(--fs-13);font-weight:700;border:1px solid #f8d5d1}
+.profile{display:flex;gap:var(--s3);align-items:center;padding:16px}

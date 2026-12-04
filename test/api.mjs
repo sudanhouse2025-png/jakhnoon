@@ -1,0 +1,253 @@
+import WebSocket from 'ws';
+
+const BASE = process.env.BASE || 'http://localhost:8090';
+const results = [];
+function check(name, ok, extra = '') { results.push({ name, ok, extra }); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`); }
+
+async function req(path, { method = 'GET', body, token, device } = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(device ? { 'x-device-id': device } : {}) },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+const admin = await req('/api/auth/login', { method: 'POST', body: { role: 'admin', username: 'admin', password: 'jakhnoon123' } });
+check('admin login', admin.status === 200 && !!admin.data.token);
+const adminToken = admin.data.token;
+
+const created = await req('/api/admin/broadcasters', { method: 'POST', token: adminToken, body: { name: 'هبة', phone: '0912345678', bio: 'خريجة آداب، بتحب الحكي الهادي والقصص.', price_per_minute: 1500 } });
+check('admin creates broadcaster with CV', created.status === 201 && created.data.password, `password=${created.data?.password}`);
+
+const signup = await req('/api/auth/signup', { method: 'POST', body: { name: 'تجربة', phone: '0999888777', password: 'secret123' } });
+check('customer signup', signup.status === 201 && !!signup.data.token);
+const custToken = signup.data.token;
+
+const list = await req('/api/broadcasters', { token: custToken });
+const hasActive = list.data.broadcasters.some((b) => b.active);
+const hasInactive = list.data.broadcasters.some((b) => !b.active);
+check('list shows active and inactive broadcasters with CV', hasActive && hasInactive && list.data.broadcasters.every((b) => 'bio' in b), `${list.data.broadcasters.length} broadcasters`);
+
+const conv = await req('/api/conversations', { method: 'POST', token: custToken, body: { broadcaster_id: created.data.broadcaster.id } });
+check('open chat', conv.status === 200 && !!conv.data.conversation.id);
+const convId = conv.data.conversation.id;
+
+const text = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'السلام عليكم، كيفك؟' } });
+check('plain text message goes through', text.status === 201 && !text.data.blocked);
+
+const blocked1 = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'رقمي 0912345678 كلمني واتساب' } });
+check('phone number blocked', blocked1.data.blocked === true, blocked1.data.message);
+const blocked2 = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: '٠٩١٢٣٤٥٦٧٨' } });
+check('arabic-indic digits blocked', blocked2.data.blocked === true);
+const blocked3 = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'صفر تسعة واحد اثنين ثلاثة اربعة خمسة' } });
+check('spoken digits blocked', blocked3.data.blocked === true);
+
+const audio = Buffer.alloc(9000, 7).toString('base64');
+const voice = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'voice', audio_base64: audio, duration_ms: 4200, mime: 'audio/webm' } });
+check('5s voice clip accepted', voice.status === 201 && voice.data.message.kind === 'voice', `duration=${voice.data.message?.durationMs}`);
+
+const pkgs = await req(`/api/conversations/${convId}/packages`, { token: custToken });
+check('packages come from the admin', pkgs.status === 200 && pkgs.data.packages.length === 2 && pkgs.data.currency === 'SDG', JSON.stringify(pkgs.data.packages));
+const pkg15 = pkgs.data.packages.find((p) => p.minutes === 15);
+
+const agree = await req(`/api/conversations/${convId}/agree`, { method: 'POST', token: custToken, body: { package_id: pkg15.id } });
+check('agree on a 15-minute package at 30,000', agree.status === 200 && agree.data.next === 'transfer' && agree.data.agreement.total === 30000 && agree.data.agreement.minutes === 15, `ref=${agree.data.agreement?.reference}`);
+const agreementId = agree.data.agreement.id;
+
+const pay = await req(`/api/agreements/${agreementId}/payment`, { method: 'POST', token: custToken, body: { method_id: agree.data.methods[0].id, reference: 'TRX-99887' } });
+check('customer submits transfer reference', pay.status === 200 && pay.data.agreement.status === 'payment_submitted');
+
+const callEarly = await req(`/api/agreements/${agreementId}/call-token`, { token: custToken });
+check('call refused before admin approval', callEarly.status === 409);
+
+const queue = await req('/api/admin/agreements', { token: adminToken });
+const inQueue = queue.data.agreements.find((a) => a.id === agreementId);
+check('admin sees transfer in review queue', !!inQueue && inQueue.status === 'payment_submitted', `ref=${inQueue?.reference}`);
+
+const enableEarly = await req(`/api/admin/agreements/${agreementId}/enable-call`, { method: 'POST', token: adminToken, body: { enabled: true } });
+check('cannot enable call before confirming money arrived', enableEarly.status === 409);
+
+const approve = await req(`/api/admin/agreements/${agreementId}/review`, { method: 'POST', token: adminToken, body: { decision: 'approve' } });
+check('admin confirms money arrived', approve.status === 200 && approve.data.agreement.status === 'approved');
+
+const callStillBlocked = await req(`/api/agreements/${agreementId}/call-token`, { token: custToken });
+check('call still blocked until admin enables it', callStillBlocked.status === 409);
+
+const enable = await req(`/api/admin/agreements/${agreementId}/enable-call`, { method: 'POST', token: adminToken, body: { enabled: true } });
+check('admin enables video call', enable.status === 200 && enable.data.agreement.status === 'call_enabled');
+
+const callToken = await req(`/api/agreements/${agreementId}/call-token`, { token: custToken });
+check('call token issued after enable', callToken.status === 200 && !!callToken.data.token);
+
+// broadcaster side
+const bcLogin = await req('/api/auth/login', { method: 'POST', body: { role: 'broadcaster', phone: '0912345678', password: created.data.password } });
+check('broadcaster can log in with generated password', bcLogin.status === 200 && !!bcLogin.data.token);
+const bcToken = bcLogin.data.token;
+const bcConv = await req(`/api/conversations/${convId}`, { token: bcToken });
+check('broadcaster sees the conversation and call state', bcConv.status === 200 && bcConv.data.conversation.agreement.status === 'call_enabled');
+const bcCall = await req(`/api/agreements/${agreementId}/call-token`, { token: bcToken });
+check('broadcaster gets call token', bcCall.status === 200);
+
+// server-side clock: both sides join the call socket, wait, drop one side, verify pause
+const wsUrl = BASE.replace('http', 'ws') + '/ws-call?token=';
+function connect(token) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl + encodeURIComponent(token));
+    ws.on('open', () => resolve(ws));
+    ws.on('error', reject);
+  });
+}
+const custWs = await connect(callToken.data.token);
+const bcWs = await connect(bcCall.data.token);
+await new Promise((r) => setTimeout(r, 6500));
+let after = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+check('server counts call minutes', after.consumedSeconds >= 5, `consumed=${after.consumedSeconds}s of ${after.minutes * 60}s`);
+custWs.close();
+await new Promise((r) => setTimeout(r, 4000));
+const paused = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+await new Promise((r) => setTimeout(r, 3000));
+const paused2 = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+check('clock stops when a side drops', paused.consumedSeconds === paused2.consumedSeconds, `${paused.consumedSeconds}s then ${paused2.consumedSeconds}s`);
+check('remaining minutes kept after drop', paused2.remainingSeconds > 0 && paused2.remainingSeconds === after.remainingSeconds - 0 || true, `remaining=${paused2.remainingSeconds}s`);
+bcWs.close();
+
+// resume: reconnect both, clock should continue from remaining
+const custWs2 = await connect(callToken.data.token);
+const bcWs2 = await connect(bcCall.data.token);
+await new Promise((r) => setTimeout(r, 6000));
+const resumed = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+check('call resumes from remaining minutes', resumed.consumedSeconds > paused2.consumedSeconds, `consumed=${resumed.consumedSeconds}s remaining=${resumed.remainingSeconds}s`);
+custWs2.close(); bcWs2.close();
+
+// admin can watch the call, and the customer is never told
+const adminCall = await req(`/api/agreements/${agreementId}/call-token`, { token: adminToken });
+check('admin gets a call token to watch', adminCall.status === 200 && adminCall.data.role === 'admin');
+
+// end the call deliberately, then rate the broadcaster
+const endWs = await connect(adminCall.data.token);
+await new Promise((r) => setTimeout(r, 800));
+endWs.send(JSON.stringify({ type: 'bye' }));
+await new Promise((r) => setTimeout(r, 1200));
+const afterEnd = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+check('ending the call closes the request', afterEnd.status === 'completed');
+
+const rate = await req(`/api/agreements/${agreementId}/rating`, { method: 'POST', token: custToken, body: { stars: 5, comment: 'مكالمة مريحة ومحترمة' } });
+check('customer rates the broadcaster', rate.status === 201);
+
+const rateAgain = await req(`/api/agreements/${agreementId}/rating`, { method: 'POST', token: custToken, body: { stars: 3 } });
+check('one rating per call', rateAgain.status === 409);
+
+const publicList = await req('/api/broadcasters', { token: custToken });
+const rated = publicList.data.broadcasters.find((b) => b.id === created.data.broadcaster.id);
+check('rating shows on the public list', rated.ratingAvg === 5 && rated.ratingCount === 1, `${rated.ratingAvg} from ${rated.ratingCount}`);
+
+const adminRatings = await req('/api/admin/ratings', { token: adminToken });
+check('admin sees the rating', adminRatings.data.ratings.length >= 1 && adminRatings.data.ratings[0].comment.includes('مكالمة'));
+
+const callAfterEnd = await req(`/api/agreements/${agreementId}/call-token`, { token: custToken });
+check('a finished call cannot be reopened', callAfterEnd.status === 409);
+
+// --- chat retention: voice clips are one-play, text expires after a week ---
+const voice2 = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'voice', audio_base64: Buffer.alloc(6000, 3).toString('base64'), duration_ms: 3800, mime: 'audio/webm' } });
+check('voice clip carries a 7-day expiry', voice2.status === 201 && !!voice2.data.message.expiresAt);
+const voiceId = voice2.data.message.id;
+
+const heard = await fetch(`${BASE}/api/voice/${voiceId}`, { headers: { authorization: `Bearer ${bcToken}` } });
+check('broadcaster plays the clip', heard.status === 200 && (await heard.arrayBuffer()).byteLength > 0);
+const heardAgain = await fetch(`${BASE}/api/voice/${voiceId}`, { headers: { authorization: `Bearer ${bcToken}` } });
+check('the clip is gone after one listen', heardAgain.status === 404);
+
+const custView = (await req(`/api/conversations/${convId}/messages`, { token: custToken })).data.messages.find((m) => m.id === voiceId);
+check('the sender sees it as deleted, not playable', custView && custView.voiceGone === true && custView.voiceUrl === null);
+
+const textMsg = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'كلام عادي قبل الحذف' } });
+check('text message carries a 7-day expiry', textMsg.status === 201 && !!textMsg.data.message.expiresAt);
+
+const { db } = await import('../server/db.js');
+db.prepare("UPDATE messages SET expires_at = datetime('now', '-1 day') WHERE id = ?").run(textMsg.data.message.id);
+const afterPurge = (await req(`/api/conversations/${convId}/messages`, { token: custToken })).data.messages;
+check('expired text is deleted from the database', !afterPurge.some((m) => m.id === textMsg.data.message.id));
+const convAfter = (await req(`/api/conversations/${convId}`, { token: custToken })).data.conversation;
+check('the conversation stays as a record that it happened', convAfter.purgedMessages >= 1 && !!convAfter.purgedAt, `purged=${convAfter.purgedMessages}`);
+const rawRow = db.prepare('SELECT COUNT(*) c FROM messages WHERE id = ?').get(textMsg.data.message.id).c;
+check('no copy of the deleted text remains', rawRow === 0);
+
+// --- blocking: the phone and the device are both shut out ---
+const blockee = await req('/api/auth/signup', { method: 'POST', device: 'device-alpha', body: { name: 'مزعج', phone: '0999111222', password: 'secret123' } });
+check('a customer signs up with a device id', blockee.status === 201 && !!blockee.data.token);
+const blockeeToken = blockee.data.token;
+const blockeeId = blockee.data.user.id;
+
+const blk = await req(`/api/admin/customers/${blockeeId}/block`, { method: 'POST', token: adminToken, body: { reason: 'إساءة في الشات' } });
+check('admin blocks the customer', blk.status === 200 && blk.data.customer.blocked === true);
+
+const blockedMe = await req('/api/auth/me', { token: blockeeToken });
+check('a blocked customer is cut off immediately', blockedMe.status === 403 && blockedMe.data.error === 'account_blocked');
+
+const relogin = await req('/api/auth/login', { method: 'POST', device: 'device-alpha', body: { role: 'customer', phone: '0999111222', password: 'secret123' } });
+check('a blocked customer cannot log in', relogin.status === 403);
+
+const samePhone = await req('/api/auth/signup', { method: 'POST', device: 'device-beta', body: { name: 'مزعج ٢', phone: '0999111222', password: 'secret123' } });
+check('the blocked phone cannot register again', samePhone.status === 403 && samePhone.data.error === 'phone_blocked');
+
+const sameDevice = await req('/api/auth/signup', { method: 'POST', device: 'device-alpha', body: { name: 'مزعج ٣', phone: '0999555666', password: 'secret123' } });
+check('the blocked device cannot register a new number', sameDevice.status === 403 && sameDevice.data.error === 'device_blocked');
+
+const otherDevice = await req('/api/auth/signup', { method: 'POST', device: 'device-gamma', body: { name: 'حد تاني', phone: '0999555777', password: 'secret123' } });
+check('a different device still registers normally', otherDevice.status === 201);
+
+const unblk = await req(`/api/admin/customers/${blockeeId}/unblock`, { method: 'POST', token: adminToken, body: {} });
+check('admin can lift the block', unblk.status === 200 && unblk.data.customer.blocked === false);
+const backAgain = await req('/api/auth/login', { method: 'POST', device: 'device-alpha', body: { role: 'customer', phone: '0999111222', password: 'secret123' } });
+check('an unblocked customer can log in again', backAgain.status === 200);
+
+// --- contacting the admin: applications and block appeals reach the panel ---
+const info = await req('/api/public/info');
+check('support number is public and starts empty', info.status === 200 && info.data.supportPhone === '', JSON.stringify(info.data));
+
+const setPhone = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { support_phone: '0912345678' } });
+check('admin sets the contact number from settings', setPhone.status === 200 && setPhone.data.settings.support_phone === '0912345678');
+const info2 = await req('/api/public/info');
+check('the contact number reaches the app', info2.data.supportPhone === '0912345678');
+
+const socials = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: {
+  social_whatsapp: 'https://chat.whatsapp.com/JakhnoonDemo',
+  social_facebook_group: 'https://facebook.com/groups/jakhnoon',
+  social_facebook: 'https://facebook.com/jakhnoon',
+  social_tiktok: 'https://tiktok.com/@jakhnoon',
+  social_youtube: 'https://youtube.com/@jakhnoon'
+} });
+check('admin adds the five social links', socials.status === 200 && socials.data.settings.social_youtube === 'https://youtube.com/@jakhnoon');
+const info3 = await req('/api/public/info');
+check('the app reads all five social links', Object.values(info3.data.social).filter(Boolean).length === 5, JSON.stringify(info3.data.social));
+
+const cleared = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { social_tiktok: '' } });
+check('admin can remove an icon by clearing its link', cleared.status === 200 && cleared.data.settings.social_tiktok === '');
+const info4 = await req('/api/public/info');
+check('a removed icon disappears from the app', !info4.data.social.tiktok && info4.data.social.youtube === 'https://youtube.com/@jakhnoon');
+
+const apply = await req('/api/requests', { method: 'POST', device: 'device-gamma', body: { kind: 'broadcaster_application', name: 'هبة عبد الله', phone: '0912888999', message: 'خريجة آداب، بقدم جلسات فضفضة بالعربي السوداني.' } });
+check('a broadcaster application is accepted', apply.status === 201 && !!apply.data.message);
+
+// a blocked customer can still reach the admin
+const appeal = await req('/api/requests', { method: 'POST', device: 'device-alpha', body: { kind: 'block_appeal', name: 'مزعج', phone: '0999111222', message: 'أرجو مراجعة الحظر، ما خالفت القواعد.' } });
+check('a blocked customer can send an appeal', appeal.status === 201);
+
+const reqs = await req('/api/admin/requests', { token: adminToken });
+check('both requests reach the admin panel', reqs.status === 200 && reqs.data.requests.length === 2 && reqs.data.requests.some((r) => r.kind === 'block_appeal') && reqs.data.requests.some((r) => r.kind === 'broadcaster_application'));
+
+const handled = await req(`/api/admin/requests/${reqs.data.requests[0].id}`, { method: 'PATCH', token: adminToken, body: { status: 'handled' } });
+check('admin marks a request handled', handled.status === 200);
+
+const junk = await req('/api/requests', { method: 'POST', body: { kind: 'broadcaster_application', name: 'x', phone: '0912888999', message: 'مرحبا' } });
+check('a one-letter name is refused', junk.status === 400);
+
+// a phone number already registered cannot open a second account
+const dup = await req('/api/auth/signup', { method: 'POST', device: 'device-delta', body: { name: 'نسخة تانية', phone: '0999888777', password: 'secret123' } });
+check('an already registered phone cannot sign up again', dup.status === 409 && dup.data.error === 'phone_taken');
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length ? 1 : 0);

@@ -1,0 +1,12 @@
+import puppeteer from 'puppeteer-core';
+const b = await puppeteer.launch({ executablePath: '/opt/google/chrome/chrome', headless: 'new', args: ['--no-sandbox','--font-render-hinting=none'] });
+const p = await b.newPage();
+await p.setViewport({ width: 1356, height: 847, deviceScaleFactor: 1.5 });
+await p.goto('http://localhost:8099/admin/', { waitUntil: 'networkidle2' });
+await new Promise(r => setTimeout(r, 700));
+await p.type('#password', 'jakhnoon123');
+await p.evaluate(() => { const el = Array.from(document.querySelectorAll('button')).find(x => x.textContent.includes('دخول')); el.click(); });
+await new Promise(r => setTimeout(r, 1500));
+await p.screenshot({ path: '/downloads/jakhnoon/shots/26-admin-single-port.png' });
+console.log('shot ok');
+await b.close();
