@@ -21,6 +21,14 @@ cat > "$A/assets/index.html" <<HTML
 <meta name="theme-color" content="#0A1A33">
 <title>جخنون</title>
 <script>window.__JK_API = "$API";</script>
+<script>
+/* a broadcaster who already signed in goes straight back to the room, so a tap on
+   the notification lands where the work is instead of on a login screen */
+try {
+  var t = localStorage.getItem('jk_token_broadcaster');
+  if (t) location.replace(window.__JK_API + '/room/?token=' + encodeURIComponent(t));
+} catch (e) {}
+</script>
 <link rel="icon" type="image/png" href="shared/logo-32.png">
 <link rel="stylesheet" href="shared/base.css">
 <link rel="stylesheet" href="style.css">
