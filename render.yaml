@@ -1,6 +1,7 @@
-# Render blueprint. NOTE: the free plan has an ephemeral disk, so the SQLite file
-# and the uploaded voice/receipt files are wiped on every deploy or restart.
-# A persistent disk needs a paid instance, or point DATA_DIR at a mounted volume.
+# Render blueprint. The free instance has no durable disk, so the database and the
+# uploaded files live outside it: Postgres and Storage on Supabase (free tier).
+# DATABASE_URL and SUPABASE_SERVICE_KEY are secrets - set them in the Render dashboard,
+# not here, so they are never committed.
 services:
   - type: web
     name: jakhnoon
@@ -11,5 +12,15 @@ services:
     envVars:
       - key: SINGLE_PORT
         value: "1"
+      - key: NODE_ENV
+        value: production
       - key: DATA_DIR
-        value: /var/data
+        value: /tmp/jakhnoon
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: jakhnoon-files
+      - key: DATABASE_URL
+        sync: false

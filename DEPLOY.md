@@ -1,42 +1,54 @@
 # Deploying Jakhnoon
 
-One Node 22 process. It needs **WebSockets** and a **persistent disk** (SQLite + the voice clips and
-receipt images live under `DATA_DIR`).
+One Node 22 process, one port. **WebSockets** are required. Nothing durable is kept on the
+server itself: the database is Postgres on Supabase and the voice clips and receipt images are
+Supabase Storage objects. That is what makes the free host usable - Render's free filesystem is
+wiped on every deploy and every idle spin-down.
 
-## Render (free) — the simplest that runs it
+## What has to exist first
 
-1. Open https://dashboard.render.com/register and click **Google**, then choose
-   sudanhousetv@gmail.com. No card for the free plan.
-2. In the dashboard: **New → Web Service**.
-3. **Deploy from a public Git repository** and paste the repository URL (the code has to be on
-   GitHub/GitLab first — see "Repo" below).
-4. Settings:
-   - Language: **Node**
-   - Build command: `npm ci --omit=dev`
-   - Start command: `node server/index.js`
-   - Instance type: **Free**
-   - Environment variables: `SINGLE_PORT=1`, `DATA_DIR=/var/data`
-5. **Create Web Service**. First build takes ~2 minutes. The URL is `https://<name>.onrender.com`.
+1. A Supabase project (free tier), region eu-west-1.
+2. A storage bucket in it named `jakhnoon-files`, private.
+3. Three values from Supabase → Project Settings:
+   - `DATABASE_URL` - the pooled Postgres connection string (port 6543, "Session pooler" or
+     "Transaction pooler" both work; the app opens at most 8 connections).
+   - `SUPABASE_URL` - `https://<project-ref>.supabase.co`
+   - `SUPABASE_SERVICE_KEY` - the `service_role` key. Secret: it goes straight into the host's
+     environment, never into chat or the repository.
 
-Free plan limits that matter here: it **spins down after 15 minutes idle** (about a minute to wake),
-and **the local filesystem is wiped on every redeploy and every spin-down**. So the free instance is
-fine to show and test the app, but every account, request, rating and paid minute is lost on restart.
-For a real service, switch the instance to **Starter ($7/mo)** and add a **1 GB disk mounted at
-/var/data** ($0.25/GB) — same code, no changes.
+The schema is created automatically on first boot (`server/schema.sql`), and first-run data
+(one admin, default settings, four sample broadcasters) is seeded if the tables are empty.
+The admin password comes from `JAKHNOON_ADMIN_PASSWORD` on first boot, default `jakhnoon123`.
 
-## Repo
+## Render (free)
 
-The project is a git repo at `/downloads/jakhnoon` (one commit, no remote yet). Create an empty
-repository on GitHub (or GitLab) under his account, then from this folder:
+1. https://dashboard.render.com → **New → Web Service** → **Deploy from a Git repository** →
+   paste `https://github.com/sudanhouse2025-png/jakhnoon`.
+2. Language **Node**, build `npm ci --omit=dev`, start `node server/index.js`, instance **Free**.
+3. Environment:
+   - `SINGLE_PORT=1` (admin panel on the same URL at `/admin/`)
+   - `NODE_ENV=production`
+   - `DATA_DIR=/tmp/jakhnoon` (scratch only: schema files and any local fallback)
+   - `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_BUCKET=jakhnoon-files`
+4. **Create Web Service**. First build ~2 minutes. URL: `https://<name>.onrender.com`.
 
-    git remote add origin <repo-url>
-    git push -u origin HEAD
+Free plan behaviour to expect: it sleeps after 15 minutes idle and takes about a minute to wake,
+so the first request of the day is slow. Nothing is lost while it sleeps.
+
+## Local run
+
+    npm ci
+    node server/index.js            # SQLite in ./data, the original path
+    DB_BACKEND=pg node server/index.js   # in-process Postgres in ./data/pg
+
+## Tests
+
+    node test/pg-smoke.mjs                    # Postgres data layer (in-process Postgres)
+    node test/api.mjs                         # API + chat + calls against a running server
+    SKIP_DIRECT_DB=1 node test/api.mjs        # same, against a server on its own Postgres
 
 ## After it is live
 
-Rebuild the APK against the hosted URL (about 5 seconds):
+Rebuild the APK against the hosted URL (~5 seconds):
 
     JAVA_HOME=~/jdk-17.0.21.1+2 PATH=$JAVA_HOME/bin:$PATH bash apk/build.sh https://<name>.onrender.com
-
-The API is the same origin as the web app, so the APK only needs that one URL. Admin panel:
-`https://<name>.onrender.com/admin/` (default login `admin` / `jakhnoon123` — change it).
