@@ -1,5 +1,11 @@
 # Deploying Jakhnoon
 
+**Live now: https://jakhnoon.ethiodeploy.app** (admin panel at /admin/). Host: EthioDeploy free
+plan, code from https://github.com/sudanhouse2025-png/jakhnoon, data in Supabase project
+`qvzwkempcvfvvjnepjij` (eu-west-1) reached through the session pooler
+`aws-1-eu-west-1.pooler.supabase.com:5432`. Health and database state: `/api/health`.
+
+
 One Node 22 process, one port. **WebSockets** are required. Nothing durable is kept on the
 server itself: the database is Postgres on Supabase and the voice clips and receipt images are
 Supabase Storage objects. That is what makes the free host usable - Render's free filesystem is
