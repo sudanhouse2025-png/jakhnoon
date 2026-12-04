@@ -165,14 +165,20 @@ check('the sender sees it as deleted, not playable', custView && custView.voiceG
 const textMsg = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'كلام عادي قبل الحذف' } });
 check('text message carries a 7-day expiry', textMsg.status === 201 && !!textMsg.data.message.expiresAt);
 
-const { db } = await import('../server/db.js');
-db.prepare("UPDATE messages SET expires_at = datetime('now', '-1 day') WHERE id = ?").run(textMsg.data.message.id);
-const afterPurge = (await req(`/api/conversations/${convId}/messages`, { token: custToken })).data.messages;
-check('expired text is deleted from the database', !afterPurge.some((m) => m.id === textMsg.data.message.id));
-const convAfter = (await req(`/api/conversations/${convId}`, { token: custToken })).data.conversation;
-check('the conversation stays as a record that it happened', convAfter.purgedMessages >= 1 && !!convAfter.purgedAt, `purged=${convAfter.purgedMessages}`);
-const rawRow = db.prepare('SELECT COUNT(*) c FROM messages WHERE id = ?').get(textMsg.data.message.id).c;
-check('no copy of the deleted text remains', rawRow === 0);
+// Backdating a row needs direct database access. When the server runs on its own
+// Postgres process (SKIP_DIRECT_DB), that part is covered by test/pg-smoke.mjs instead.
+if (!process.env.SKIP_DIRECT_DB) {
+  const { db } = await import('../server/db.js');
+  await db.prepare("UPDATE messages SET expires_at = datetime('now', '-1 day') WHERE id = ?").run(textMsg.data.message.id);
+  const afterPurge = (await req(`/api/conversations/${convId}/messages`, { token: custToken })).data.messages;
+  check('expired text is deleted from the database', !afterPurge.some((m) => m.id === textMsg.data.message.id));
+  const convAfter = (await req(`/api/conversations/${convId}`, { token: custToken })).data.conversation;
+  check('the conversation stays as a record that it happened', convAfter.purgedMessages >= 1 && !!convAfter.purgedAt, `purged=${convAfter.purgedMessages}`);
+  const rawRow = (await db.prepare('SELECT COUNT(*) c FROM messages WHERE id = ?').get(textMsg.data.message.id)).c;
+  check('no copy of the deleted text remains', rawRow === 0);
+} else {
+  console.log('  (direct-db checks skipped: SKIP_DIRECT_DB)');
+}
 
 // --- blocking: the phone and the device are both shut out ---
 const blockee = await req('/api/auth/signup', { method: 'POST', device: 'device-alpha', body: { name: 'مزعج', phone: '0999111222', password: 'secret123' } });
@@ -247,6 +253,45 @@ check('a one-letter name is refused', junk.status === 400);
 // a phone number already registered cannot open a second account
 const dup = await req('/api/auth/signup', { method: 'POST', device: 'device-delta', body: { name: 'نسخة تانية', phone: '0999888777', password: 'secret123' } });
 check('an already registered phone cannot sign up again', dup.status === 409 && dup.data.error === 'phone_taken');
+
+// --- supervisors: created by the admin, they only see the requests ---
+const supCreate = await req('/api/admin/supervisors', { method: 'POST', token: adminToken, body: { name: 'سارة', username: 'sara', password: 'super123' } });
+check('admin creates a supervisor', supCreate.status === 201 && supCreate.data.supervisor.username === 'sara');
+const supId = supCreate.data.supervisor.id;
+
+const supLogin = await req('/api/auth/login', { method: 'POST', body: { role: 'admin', username: 'sara', password: 'super123' } });
+check('the supervisor logs in from the same page', supLogin.status === 200 && supLogin.data.user.scope === 'supervisor');
+const supToken = supLogin.data.token;
+
+const supReqs = await req('/api/admin/requests', { token: supToken });
+check('the supervisor sees the requests', supReqs.status === 200 && Array.isArray(supReqs.data.requests));
+
+const supHandle = await req(`/api/admin/requests/${supReqs.data.requests[0].id}`, { method: 'PATCH', token: supToken, body: { status: 'handled' } });
+check('the supervisor can mark a request handled', supHandle.status === 200);
+
+for (const [label, path] of [
+  ['stats', '/api/admin/stats'],
+  ['customers', '/api/admin/customers'],
+  ['broadcasters', '/api/admin/broadcasters'],
+  ['settings', '/api/admin/settings'],
+  ['ratings', '/api/admin/ratings']
+]) {
+  const r = await req(path, { token: supToken });
+  check(`the supervisor cannot open ${label}`, r.status === 403 && r.data.error === 'forbidden_scope');
+}
+const supMakeSup = await req('/api/admin/supervisors', { method: 'POST', token: supToken, body: { name: 'x', username: 'xxx', password: 'xxxxxx' } });
+check('a supervisor cannot create another supervisor', supMakeSup.status === 403);
+const supBlock = await req(`/api/admin/customers/${blockeeId}/block`, { method: 'POST', token: supToken, body: { reason: 'x' } });
+check('a supervisor cannot block a customer', supBlock.status === 403);
+
+const supOff = await req(`/api/admin/supervisors/${supId}`, { method: 'PATCH', token: adminToken, body: { active: false } });
+check('admin can switch a supervisor off', supOff.status === 200 && supOff.data.supervisor.active === false);
+const supBlocked = await req('/api/auth/login', { method: 'POST', body: { role: 'admin', username: 'sara', password: 'super123' } });
+check('a switched-off supervisor cannot log in', supBlocked.status === 403);
+const supOldToken = await req('/api/admin/requests', { token: supToken });
+check('their open session stops working too', supOldToken.status === 403);
+const supOn = await req(`/api/admin/supervisors/${supId}`, { method: 'PATCH', token: adminToken, body: { active: true } });
+check('admin can switch them back on', supOn.status === 200 && supOn.data.supervisor.active === true);
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

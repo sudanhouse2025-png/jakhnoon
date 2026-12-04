@@ -49,15 +49,21 @@ const NAV = [
   ['conversations', 'المحادثات'],
   ['ratings', 'التقييمات'],
   ['blocked', 'محاولات الأرقام'],
+  ['supervisors', 'المشرفين'],
   ['settings', 'الإعدادات']
 ];
 
+const SUPERVISOR_NAV = [['requests', 'الطلبات']];
+
+function isSupervisor() { return state.user && state.user.scope === 'supervisor'; }
+
 function renderShell() {
+  const nav = isSupervisor() ? SUPERVISOR_NAV : NAV;
   mount(`
     <div class="shell">
       <aside class="side">
         <div class="brand"><span class="mark">ج</span><div>جخنون<small style="color:#8fb3a8">ADMIN</small></div></div>
-        <nav class="nav" id="nav">${NAV.map(([id, label]) => `<button data-view="${id}">${label}</button>`).join('')}</nav>
+        <nav class="nav" id="nav">${nav.map(([id, label]) => `<button data-view="${id}">${label}</button>`).join('')}</nav>
         <div style="margin-top:24px"><button class="btn sm line" id="logout" style="width:100%;background:transparent;color:#c8dbd5;border-color:#26574a">خروج</button></div>
       </aside>
       <main class="main" id="main"></main>
@@ -67,6 +73,7 @@ function renderShell() {
 }
 
 async function show(view) {
+  if (isSupervisor() && !SUPERVISOR_NAV.some(([id]) => id === view)) view = 'requests';
   state.view = view;
   qsa('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   qs('#main').innerHTML = `<div class="empty">جاري التحميل…</div>`;
@@ -79,6 +86,7 @@ async function show(view) {
     if (view === 'conversations') return renderConversations();
     if (view === 'ratings') return renderRatings();
     if (view === 'blocked') return renderBlocked();
+    if (view === 'supervisors') return renderSupervisors();
     if (view === 'settings') return renderSettings();
   } catch (err) {
     qs('#main').innerHTML = `<div class="notice bad">${escapeHtml(err.message)}</div>`;
@@ -347,6 +355,53 @@ async function renderRatings() {
         <td class="muted tiny">${r.createdAt}</td>
       </tr>`).join('')}
     </tbody></table></div>` : `<div class="empty">ما في تقييمات بعد.</div>`}`;
+}
+
+async function renderSupervisors() {
+  const data = await api.req('/api/admin/supervisors');
+  qs('#main').innerHTML = `
+    <div class="head"><h1>المشرفين</h1><div class="spacer"></div><button class="btn" id="add-sup">+ مشرف</button></div>
+    <p class="muted small" style="margin-bottom:14px">المشرف بيدخل بنفس صفحة الدخول، ويشوف الطلبات بس: طلبات التسجيل وطلبات فك الحظر.</p>
+    ${data.supervisors.length ? `<div class="tbl-wrap"><table><thead><tr><th>الاسم</th><th>اسم الدخول</th><th>الحالة</th><th>التاريخ</th><th></th></tr></thead><tbody>
+      ${data.supervisors.map((v) => `<tr>
+        <td><strong>${escapeHtml(v.name)}</strong></td>
+        <td style="direction:ltr;text-align:right">${escapeHtml(v.username)}</td>
+        <td>${v.active ? '<span class="badge on">شغال</span>' : '<span class="badge bad">موقوف</span>'}</td>
+        <td class="muted small">${v.createdAt}</td>
+        <td><button class="btn sm line" data-sup-toggle="${v.id}" data-active="${v.active ? 1 : 0}">${v.active ? 'إيقاف' : 'تشغيل'}</button></td>
+      </tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty">ما في مشرفين بعد.</div>`}`;
+  qsa('[data-sup-toggle]').forEach((b) => b.onclick = async () => {
+    await api.req(`/api/admin/supervisors/${b.dataset.supToggle}`, { method: 'PATCH', body: { active: b.dataset.active !== '1' } });
+    renderSupervisors();
+  });
+  qs('#add-sup').onclick = () => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `
+      <div class="modal">
+        <h3 style="margin-bottom:14px">مشرف جديد</h3>
+        <div class="field"><label>الاسم</label><input class="input" id="s-name" placeholder="اسم المشرف"></div>
+        <div class="field"><label>اسم الدخول</label><input class="input" id="s-user" dir="ltr" placeholder="sara"></div>
+        <div class="field"><label>كلمة السر</label><input class="input" id="s-pass" dir="ltr" placeholder="٦ حروف على الأقل"></div>
+        <div id="s-msg"></div>
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:8px">
+          <button class="btn line" id="s-cancel">إلغاء</button>
+          <button class="btn" id="s-save">حفظ</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector('#s-cancel').onclick = () => wrap.remove();
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
+    wrap.querySelector('#s-save').onclick = async () => {
+      try {
+        await api.req('/api/admin/supervisors', { method: 'POST', body: { name: wrap.querySelector('#s-name').value.trim(), username: wrap.querySelector('#s-user').value.trim(), password: wrap.querySelector('#s-pass').value } });
+        wrap.remove(); renderSupervisors();
+      } catch (err) {
+        wrap.querySelector('#s-msg').innerHTML = `<div class="notice bad" style="margin-bottom:10px">${escapeHtml(err.message)}</div>`;
+      }
+    };
+  };
 }
 
 async function renderRequests() {

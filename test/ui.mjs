@@ -229,6 +229,31 @@ await shot(admin, '24-admin-requests');
 await admin.evaluate(() => document.querySelector('[data-newbc]').click());
 await sleep(700);
 await shot(admin, '25-admin-request-to-account');
+await admin.evaluate(() => document.querySelector('.modal-wrap')?.remove());
+
+// supervisors: created by the admin, they only see the requests
+await clickText(admin, 'المشرفين');
+await admin.waitForSelector('#add-sup', { timeout: 6000 });
+await admin.evaluate(() => document.getElementById('add-sup').click());
+await admin.waitForSelector('#s-name', { timeout: 4000 });
+await admin.type('#s-name', 'سارة عثمان');
+await admin.type('#s-user', 'sara');
+await admin.type('#s-pass', 'super123');
+await shot(admin, '26-admin-new-supervisor');
+await admin.evaluate(() => document.getElementById('s-save').click());
+await sleep(1200);
+await shot(admin, '27-admin-supervisors');
+
+const supPage = await clean.newPage();
+await supPage.setViewport({ width: 1356, height: 847, deviceScaleFactor: 1.5 });
+await supPage.goto(`${ADMIN}`, { waitUntil: 'networkidle2' });
+await supPage.waitForSelector('#password', { timeout: 8000 });
+await supPage.evaluate(() => { document.getElementById('username').value = ''; });
+await supPage.type('#username', 'sara');
+await supPage.type('#password', 'super123');
+await clickText(supPage, 'دخول');
+await sleep(1500);
+await shot(supPage, '28-supervisor-view');
 
 await browser.close();
 console.log('done');

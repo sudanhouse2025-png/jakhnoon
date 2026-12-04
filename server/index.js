@@ -3,16 +3,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { db, getSetting, setSetting, DATA_DIR } = require('./db');
+const { db, getSetting, setSetting, DATA_DIR, ready } = require('./db');
 const { hashPassword, verifyPassword, signToken, verifyToken, randomPassword } = require('./auth');
 const { checkMessage } = require('./phone');
 const payments = require('./payments');
+const storage = require('./storage');
 
 const PORT = Number(process.env.PORT || 8090);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8091);
 const WEB_DIR = path.join(__dirname, '..', 'web');
-const VOICE_DIR = path.join(DATA_DIR, 'voice');
-const RECEIPT_DIR = path.join(DATA_DIR, 'receipts');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -77,27 +76,27 @@ const publicBroadcaster = (r) => ({
   ratingCount: r.rating_count || 0
 });
 
-function packagesFor(broadcasterId) {
-  return db.prepare('SELECT id, minutes, price FROM broadcaster_packages WHERE broadcaster_id = ? AND active = 1 ORDER BY minutes').all(broadcasterId);
+async function packagesFor(broadcasterId) {
+  return await db.prepare('SELECT id, minutes, price FROM broadcaster_packages WHERE broadcaster_id = ? AND active = 1 ORDER BY minutes').all(broadcasterId);
 }
 
-function setPackages(broadcasterId, packages) {
-  db.prepare('DELETE FROM broadcaster_packages WHERE broadcaster_id = ?').run(broadcasterId);
+async function setPackages(broadcasterId, packages) {
+  await db.prepare('DELETE FROM broadcaster_packages WHERE broadcaster_id = ?').run(broadcasterId);
   const insert = db.prepare('INSERT INTO broadcaster_packages(broadcaster_id, minutes, price) VALUES(?, ?, ?)');
   const clean = (packages || [])
     .map((p) => ({ minutes: Math.round(Number(p.minutes)), price: Math.round(Number(p.price)) }))
     .filter((p) => p.minutes >= 1 && p.minutes <= 180 && p.price > 0);
-  for (const p of clean) insert.run(broadcasterId, p.minutes, p.price);
+  for (const p of clean) await insert.run(broadcasterId, p.minutes, p.price);
   return clean;
 }
 
-function ratingSummary(broadcasterId) {
-  const row = db.prepare('SELECT COUNT(*) c, ROUND(AVG(stars), 1) a FROM ratings WHERE broadcaster_id = ?').get(broadcasterId);
+async function ratingSummary(broadcasterId) {
+  const row = await db.prepare('SELECT COUNT(*) c, ROUND(AVG(stars), 1) a FROM ratings WHERE broadcaster_id = ?').get(broadcasterId);
   return { rating_avg: row.a, rating_count: row.c };
 }
 
-function conversationFor(ctx, conversationId) {
-  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(conversationId));
+async function conversationFor(ctx, conversationId) {
+  const conv = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(conversationId));
   if (!conv) return null;
   if (ctx.role === 'customer' && conv.customer_id !== ctx.id) return null;
   if (ctx.role === 'broadcaster' && conv.broadcaster_id !== ctx.id) return null;
@@ -130,11 +129,11 @@ function agreementView(row) {
   };
 }
 
-function conversationView(conv, role) {
-  const broadcaster = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
-  const customer = db.prepare('SELECT id, name FROM customers WHERE id = ?').get(conv.customer_id);
-  const agreement = db.prepare('SELECT * FROM agreements WHERE conversation_id = ?').get(conv.id) || null;
-  const last = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conv.id) || null;
+async function conversationView(conv, role) {
+  const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
+  const customer = await db.prepare('SELECT id, name FROM customers WHERE id = ?').get(conv.customer_id);
+  const agreement = await db.prepare('SELECT * FROM agreements WHERE conversation_id = ?').get(conv.id) || null;
+  const last = await db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conv.id) || null;
   return {
     id: conv.id,
     status: conv.status,
@@ -169,35 +168,37 @@ function messageView(row, role) {
 const TEXT_TTL_DAYS = 7;
 const VOICE_TTL_DAYS = 7;
 
-function voiceFilePath(row) {
-  return row.voice_file ? path.join(VOICE_DIR, path.basename(row.voice_file)) : null;
+// voice clips and receipt images live in Supabase Storage in production and on the
+// data folder locally; the row keeps only the file name
+function voiceKey(row) {
+  return row.voice_file ? `voice/${path.basename(row.voice_file)}` : null;
 }
 
-function dropVoiceFile(row) {
-  const file = voiceFilePath(row);
-  if (file) { try { fs.unlinkSync(file); } catch {} }
+async function dropVoiceFile(row) {
+  const key = voiceKey(row);
+  if (key) await storage.remove(key);
 }
 
 // deletes expired chat content; the conversation row stays as a record that a chat happened
-function purgeExpired() {
-  const expired = db.prepare("SELECT * FROM messages WHERE expires_at IS NOT NULL AND expires_at <= datetime('now')").all();
+async function purgeExpired() {
+  const expired = await db.prepare("SELECT * FROM messages WHERE expires_at IS NOT NULL AND expires_at <= datetime('now')").all();
   if (!expired.length) return 0;
   const perConv = new Map();
   for (const row of expired) {
-    if (row.voice_file) dropVoiceFile(row);
+    if (row.voice_file) await dropVoiceFile(row);
     perConv.set(row.conversation_id, (perConv.get(row.conversation_id) || 0) + 1);
   }
   const del = db.prepare('DELETE FROM messages WHERE id = ?');
-  for (const row of expired) del.run(row.id);
+  for (const row of expired) await del.run(row.id);
   const mark = db.prepare("UPDATE conversations SET purged_messages = purged_messages + ?, purged_at = datetime('now') WHERE id = ?");
-  for (const [convId, count] of perConv) mark.run(count, convId);
+  for (const [convId, count] of perConv) await mark.run(count, convId);
   return expired.length;
 }
 
 // the recipient opening a voice clip burns it
-function consumeVoice(row) {
-  dropVoiceFile(row);
-  db.prepare("UPDATE messages SET voice_file = NULL, purged = 1, opened_at = datetime('now') WHERE id = ?").run(row.id);
+async function consumeVoice(row) {
+  await dropVoiceFile(row);
+  await db.prepare("UPDATE messages SET voice_file = NULL, purged = 1, opened_at = datetime('now') WHERE id = ?").run(row.id);
   broadcastToConversation(row.conversation_id, { type: 'message_purged', conversationId: row.conversation_id, messageId: row.id });
 }
 
@@ -207,42 +208,42 @@ function deviceOf(req, body) {
   return (header || fromBody).slice(0, 128);
 }
 
-function deviceIsBlocked(deviceId) {
+async function deviceIsBlocked(deviceId) {
   if (!deviceId) return false;
-  return !!db.prepare('SELECT device_id FROM blocked_devices WHERE device_id = ?').get(deviceId);
+  return !!await db.prepare('SELECT device_id FROM blocked_devices WHERE device_id = ?').get(deviceId);
 }
 
-function rememberDevice(customerId, deviceId) {
+async function rememberDevice(customerId, deviceId) {
   if (!deviceId) return;
-  db.prepare("INSERT INTO customer_devices(customer_id, device_id, last_seen) VALUES(?, ?, datetime('now')) ON CONFLICT(customer_id, device_id) DO UPDATE SET last_seen = excluded.last_seen").run(customerId, deviceId);
-  db.prepare('UPDATE customers SET device_id = ? WHERE id = ? AND (device_id IS NULL OR device_id = ?)').run(deviceId, customerId, deviceId);
+  await db.prepare("INSERT INTO customer_devices(customer_id, device_id, last_seen) VALUES(?, ?, datetime('now')) ON CONFLICT(customer_id, device_id) DO UPDATE SET last_seen = excluded.last_seen").run(customerId, deviceId);
+  await db.prepare('UPDATE customers SET device_id = ? WHERE id = ? AND (device_id IS NULL OR device_id = ?)').run(deviceId, customerId, deviceId);
 }
 
-function phoneIsBlocked(phone) {
-  return !!db.prepare('SELECT phone FROM blocked_phones WHERE phone = ?').get(phone);
+async function phoneIsBlocked(phone) {
+  return !!await db.prepare('SELECT phone FROM blocked_phones WHERE phone = ?').get(phone);
 }
 
-function blockCustomer(id, reason) {
-  const row = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+async function blockCustomer(id, reason) {
+  const row = await db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
   if (!row) return null;
-  db.prepare("UPDATE customers SET blocked = 1, blocked_at = datetime('now'), blocked_reason = ? WHERE id = ?").run(String(reason || ''), id);
-  db.prepare('INSERT INTO blocked_phones(phone, reason) VALUES(?, ?) ON CONFLICT(phone) DO UPDATE SET reason = excluded.reason').run(row.phone, String(reason || ''));
-  const devices = db.prepare('SELECT device_id FROM customer_devices WHERE customer_id = ?').all(id);
+  await db.prepare("UPDATE customers SET blocked = 1, blocked_at = datetime('now'), blocked_reason = ? WHERE id = ?").run(String(reason || ''), id);
+  await db.prepare('INSERT INTO blocked_phones(phone, reason) VALUES(?, ?) ON CONFLICT(phone) DO UPDATE SET reason = excluded.reason').run(row.phone, String(reason || ''));
+  const devices = await db.prepare('SELECT device_id FROM customer_devices WHERE customer_id = ?').all(id);
   if (row.device_id) devices.push({ device_id: row.device_id });
   const blockDevice = db.prepare('INSERT INTO blocked_devices(device_id, reason) VALUES(?, ?) ON CONFLICT(device_id) DO UPDATE SET reason = excluded.reason');
-  for (const d of devices) if (d.device_id) blockDevice.run(d.device_id, String(reason || ''));
-  return db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+  for (const d of devices) if (d.device_id) await blockDevice.run(d.device_id, String(reason || ''));
+  return await db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
 }
 
-function unblockCustomer(id) {
-  const row = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+async function unblockCustomer(id) {
+  const row = await db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
   if (!row) return null;
-  db.prepare('UPDATE customers SET blocked = 0, blocked_at = NULL, blocked_reason = NULL WHERE id = ?').run(id);
-  db.prepare('DELETE FROM blocked_phones WHERE phone = ?').run(row.phone);
-  const devices = db.prepare('SELECT device_id FROM customer_devices WHERE customer_id = ?').all(id);
+  await db.prepare('UPDATE customers SET blocked = 0, blocked_at = NULL, blocked_reason = NULL WHERE id = ?').run(id);
+  await db.prepare('DELETE FROM blocked_phones WHERE phone = ?').run(row.phone);
+  const devices = await db.prepare('SELECT device_id FROM customer_devices WHERE customer_id = ?').all(id);
   if (row.device_id) devices.push({ device_id: row.device_id });
-  for (const d of devices) if (d.device_id) db.prepare('DELETE FROM blocked_devices WHERE device_id = ?').run(d.device_id);
-  return db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+  for (const d of devices) if (d.device_id) await db.prepare('DELETE FROM blocked_devices WHERE device_id = ?').run(d.device_id);
+  return await db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
 }
 
 function newReference() {
@@ -255,7 +256,7 @@ function newReference() {
 
 const DURATIONS = [5, 10, 15, 20, 30];
 
-function quote(broadcaster, minutes) {
+async function quote(broadcaster, minutes) {
   const m = DURATIONS.includes(Number(minutes)) ? Number(minutes) : 10;
   const perMinute = Number(broadcaster.price_per_minute) || 0;
   return {
@@ -263,19 +264,19 @@ function quote(broadcaster, minutes) {
     durations: DURATIONS,
     pricePerMinute: perMinute,
     total: Math.round(perMinute * m),
-    currency: broadcaster.currency || getSetting('currency', 'USD')
+    currency: broadcaster.currency || await getSetting('currency', 'USD')
   };
 }
 
-function transferMethods() {
-  try { return JSON.parse(getSetting('transfer_methods', '[]')); } catch { return []; }
+async function transferMethods() {
+  try { return JSON.parse(await getSetting('transfer_methods', '[]')); } catch { return []; }
 }
 
-function transferDetails() {
+async function transferDetails() {
   return {
-    name: getSetting('transfer_name', ''),
-    number: getSetting('transfer_number', ''),
-    note: getSetting('transfer_note', '')
+    name: await getSetting('transfer_name', ''),
+    number: await getSetting('transfer_number', ''),
+    note: await getSetting('transfer_note', '')
   };
 }
 
@@ -301,24 +302,24 @@ async function api(req, res, pathname, query) {
     if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
     if (password.length < 6) return json(res, 400, { error: 'password_short', message: 'كلمة السر لازم ٦ حروف على الأقل' });
     const deviceId = deviceOf(req, body);
-    if (phoneIsBlocked(phone)) return json(res, 403, { error: 'phone_blocked', message: 'الرقم ده محظور. ما ينفعش تسجل بيه تاني.' });
-    if (deviceIsBlocked(deviceId)) return json(res, 403, { error: 'device_blocked', message: 'الجهاز ده محظور. ما ينفعش تسجل منه تاني.' });
-    if (db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مسجل قبل كده' });
-    const info = db.prepare('INSERT INTO customers(name, phone, password_hash, device_id) VALUES(?, ?, ?, ?)').run(name, phone, hashPassword(password), deviceId || null);
+    if (await phoneIsBlocked(phone)) return json(res, 403, { error: 'phone_blocked', message: 'الرقم ده محظور. ما ينفعش تسجل بيه تاني.' });
+    if (await deviceIsBlocked(deviceId)) return json(res, 403, { error: 'device_blocked', message: 'الجهاز ده محظور. ما ينفعش تسجل منه تاني.' });
+    if (await db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مسجل قبل كده' });
+    const info = await db.prepare('INSERT INTO customers(name, phone, password_hash, device_id) VALUES(?, ?, ?, ?)').run(name, phone, hashPassword(password), deviceId || null);
     const id = Number(info.lastInsertRowid);
-    rememberDevice(id, deviceId);
+    await rememberDevice(id, deviceId);
     return json(res, 201, { token: signToken({ role: 'customer', id }), user: { id, name, phone, role: 'customer' } });
   }
 
   if (pathname === '/api/public/info' && method === 'GET') {
     return json(res, 200, {
-      supportPhone: getSetting('support_phone', ''),
+      supportPhone: await getSetting('support_phone', ''),
       social: {
-        facebook: getSetting('social_facebook', ''),
-        tiktok: getSetting('social_tiktok', ''),
-        youtube: getSetting('social_youtube', ''),
-        whatsapp: getSetting('social_whatsapp', ''),
-        facebook_group: getSetting('social_facebook_group', '')
+        facebook: await getSetting('social_facebook', ''),
+        tiktok: await getSetting('social_tiktok', ''),
+        youtube: await getSetting('social_youtube', ''),
+        whatsapp: await getSetting('social_whatsapp', ''),
+        facebook_group: await getSetting('social_facebook_group', '')
       }
     });
   }
@@ -334,10 +335,10 @@ async function api(req, res, pathname, query) {
     if (name.length < 2) return json(res, 400, { error: 'name_required', message: 'اكتب اسمك' });
     if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
     if (message.length < 5) return json(res, 400, { error: 'message_short', message: 'اكتب رسالتك للإدارة' });
-    const recent = db.prepare("SELECT COUNT(*) c FROM admin_requests WHERE phone = ? AND created_at >= datetime('now', '-1 hour')").get(phone).c;
+    const recent = (await db.prepare("SELECT COUNT(*) c FROM admin_requests WHERE phone = ? AND created_at >= datetime('now', '-1 hour')").get(phone)).c;
     if (recent >= 3) return json(res, 429, { error: 'too_many', message: 'وصلتنا رسائلك. استنى شوية.' });
-    const customer = db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone);
-    db.prepare('INSERT INTO admin_requests(kind, name, phone, message, device_id, customer_id) VALUES(?, ?, ?, ?, ?, ?)')
+    const customer = await db.prepare('SELECT id FROM customers WHERE phone = ?').get(phone);
+    await db.prepare('INSERT INTO admin_requests(kind, name, phone, message, device_id, customer_id) VALUES(?, ?, ?, ?, ?, ?)')
       .run(kind, name, phone, message, deviceOf(req, body) || null, customer ? customer.id : null);
     return json(res, 201, { ok: true, message: 'وصلت للإدارة. بنرد عليك في أقرب وقت.' });
   }
@@ -348,36 +349,39 @@ async function api(req, res, pathname, query) {
     const password = String(body.password || '');
     if (role === 'admin') {
       const username = String(body.username || '').trim();
-      const row = db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
+      const row = await db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
       if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'بيانات الدخول ما صحيحة' });
-      return json(res, 200, { token: signToken({ role: 'admin', id: row.id }), user: { id: row.id, name: row.username, role: 'admin' } });
+      if (row.active === 0) return json(res, 403, { error: 'account_disabled', message: 'الحساب ده موقوف' });
+      const scope = row.role === 'supervisor' ? 'supervisor' : 'admin';
+      return json(res, 200, { token: signToken({ role: 'admin', id: row.id, scope }), user: { id: row.id, name: row.name || row.username, username: row.username, role: 'admin', scope } });
     }
     const phone = normalizePhone(body.phone);
     const table = role === 'broadcaster' ? 'broadcasters' : 'customers';
-    const row = db.prepare(`SELECT * FROM ${table} WHERE phone = ?`).get(phone);
+    const row = await db.prepare(`SELECT * FROM ${table} WHERE phone = ?`).get(phone);
     if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' });
-    if (role === 'customer' && (row.blocked || phoneIsBlocked(row.phone))) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
-    if (role === 'customer' && deviceIsBlocked(deviceOf(req, body))) return json(res, 403, { error: 'device_blocked', message: 'الجهاز ده محظور. كلم الإدارة.' });
-    if (role === 'customer') rememberDevice(row.id, deviceOf(req, body));
+    if (role === 'customer' && (row.blocked || await phoneIsBlocked(row.phone))) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
+    if (role === 'customer' && (await deviceIsBlocked(deviceOf(req, body)))) return json(res, 403, { error: 'device_blocked', message: 'الجهاز ده محظور. كلم الإدارة.' });
+    if (role === 'customer') await rememberDevice(row.id, deviceOf(req, body));
     return json(res, 200, { token: signToken({ role, id: row.id }), user: { id: row.id, name: row.name, phone: row.phone, role } });
   }
 
   const ctx = auth(req);
 
   if (ctx && ctx.role === 'customer') {
-    const me = db.prepare('SELECT blocked FROM customers WHERE id = ?').get(ctx.id);
+    const me = await db.prepare('SELECT blocked FROM customers WHERE id = ?').get(ctx.id);
     if (!me || me.blocked) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') {
     if (!ctx) return json(res, 401, { error: 'unauthorized' });
     if (ctx.role === 'admin') {
-      const row = db.prepare('SELECT id, username FROM admins WHERE id = ?').get(ctx.id);
-      if (!row) return json(res, 401, { error: 'unauthorized' });
-      return json(res, 200, { user: { id: row.id, name: row.username, role: 'admin' } });
+      const row = await db.prepare('SELECT * FROM admins WHERE id = ?').get(ctx.id);
+      if (!row || row.active === 0) return json(res, 401, { error: 'unauthorized' });
+      const scope = row.role === 'supervisor' ? 'supervisor' : 'admin';
+      return json(res, 200, { user: { id: row.id, name: row.name || row.username, username: row.username, role: 'admin', scope } });
     }
     const table = ctx.role === 'broadcaster' ? 'broadcasters' : 'customers';
-    const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(ctx.id);
+    const row = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(ctx.id);
     if (!row) return json(res, 401, { error: 'unauthorized' });
     const user = { id: row.id, name: row.name, phone: row.phone, role: ctx.role };
     if (ctx.role === 'broadcaster') {
@@ -385,61 +389,62 @@ async function api(req, res, pathname, query) {
       user.active = !!row.active;
       user.pricePerMinute = row.price_per_minute;
       user.currency = row.currency;
-      user.packages = packagesFor(row.id);
+      user.packages = await packagesFor(row.id);
     }
     return json(res, 200, { user });
   }
 
   if (pathname === '/api/broadcasters' && method === 'GET') {
     if (!requireRole(ctx, 'customer')) return json(res, 401, { error: 'unauthorized' });
-    const rows = db.prepare('SELECT * FROM broadcasters ORDER BY active DESC, name').all()
-      .map((b) => ({ ...b, ...ratingSummary(b.id) }));
-    return json(res, 200, { broadcasters: rows.map((b) => ({ ...publicBroadcaster(b), packages: packagesFor(b.id) })) });
+    const rows = await db.prepare('SELECT * FROM broadcasters ORDER BY active DESC, name').all();
+    const rated = await Promise.all(rows.map(async (b) => ({ ...b, ...(await ratingSummary(b.id)) })));
+    const listed = await Promise.all(rated.map(async (b) => ({ ...publicBroadcaster(b), packages: await packagesFor(b.id) })));
+    return json(res, 200, { broadcasters: listed });
   }
 
   if (pathname === '/api/conversations' && method === 'GET') {
     if (!ctx || ctx.role === 'admin') return json(res, 401, { error: 'unauthorized' });
-    purgeExpired();
+    await purgeExpired();
     const column = ctx.role === 'customer' ? 'customer_id' : 'broadcaster_id';
-    const rows = db.prepare(`SELECT * FROM conversations WHERE ${column} = ? ORDER BY COALESCE(last_message_at, created_at) DESC`).all(ctx.id);
-    return json(res, 200, { conversations: rows.map((c) => conversationView(c, ctx.role)) });
+    const rows = await db.prepare(`SELECT * FROM conversations WHERE ${column} = ? ORDER BY COALESCE(last_message_at, created_at) DESC`).all(ctx.id);
+    return json(res, 200, { conversations: await Promise.all(rows.map(async (c) => conversationView(c, ctx.role))) });
   }
 
   if (pathname === '/api/conversations' && method === 'POST') {
     if (!requireRole(ctx, 'customer')) return json(res, 401, { error: 'unauthorized' });
     const body = await readBody(req);
-    const broadcaster = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(Number(body.broadcaster_id));
+    const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(Number(body.broadcaster_id));
     if (!broadcaster) return json(res, 404, { error: 'not_found' });
-    let conv = db.prepare('SELECT * FROM conversations WHERE customer_id = ? AND broadcaster_id = ?').get(ctx.id, broadcaster.id);
+    let conv = await db.prepare('SELECT * FROM conversations WHERE customer_id = ? AND broadcaster_id = ?').get(ctx.id, broadcaster.id);
     if (!conv) {
-      const info = db.prepare('INSERT INTO conversations(customer_id, broadcaster_id) VALUES(?, ?)').run(ctx.id, broadcaster.id);
-      conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(info.lastInsertRowid));
+      const info = await db.prepare('INSERT INTO conversations(customer_id, broadcaster_id) VALUES(?, ?)').run(ctx.id, broadcaster.id);
+      conv = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(info.lastInsertRowid));
     }
-    return json(res, 200, { conversation: conversationView(conv, ctx.role) });
+    return json(res, 200, { conversation: await conversationView(conv, ctx.role) });
   }
 
   let m = pathname.match(/^\/api\/conversations\/(\d+)$/);
   if (m && method === 'GET') {
     if (!ctx || ctx.role === 'admin') return json(res, 401, { error: 'unauthorized' });
-    const conv = conversationFor(ctx, m[1]);
+    const conv = await conversationFor(ctx, m[1]);
     if (!conv) return json(res, 404, { error: 'not_found' });
-    return json(res, 200, { conversation: conversationView(conv, ctx.role) });
+    return json(res, 200, { conversation: await conversationView(conv, ctx.role) });
   }
 
   m = pathname.match(/^\/api\/conversations\/(\d+)\/messages$/);
   if (m && method === 'GET') {
     if (!ctx || ctx.role === 'admin') return json(res, 401, { error: 'unauthorized' });
-    const conv = conversationFor(ctx, m[1]);
+    const conv = await conversationFor(ctx, m[1]);
     if (!conv) return json(res, 404, { error: 'not_found' });
-    purgeExpired();
+    await purgeExpired();
     const after = Number(query.get('after') || 0);
-    const rows = db.prepare('SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id').all(conv.id, after);
+    const rows = await db.prepare('SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id').all(conv.id, after);
     return json(res, 200, { messages: rows.map((r) => messageView(r, ctx.role)) });
   }
 
   if (m && method === 'POST') {
     if (!ctx || ctx.role === 'admin') return json(res, 401, { error: 'unauthorized' });
-    const conv = conversationFor(ctx, m[1]);
+    const conv = await conversationFor(ctx, m[1]);
     if (!conv) return json(res, 404, { error: 'not_found' });
     const body = await readBody(req);
     const kind = body.kind === 'voice' ? 'voice' : 'text';
@@ -450,14 +455,14 @@ async function api(req, res, pathname, query) {
       if (text.length > 2000) return json(res, 400, { error: 'too_long', message: 'الرسالة طويلة شديد' });
       const check = checkMessage(text);
       if (check.blocked) {
-        db.prepare('INSERT INTO blocked_attempts(conversation_id, sender_role, sender_id, reason, body) VALUES(?, ?, ?, ?, ?)')
+        await db.prepare('INSERT INTO blocked_attempts(conversation_id, sender_role, sender_id, reason, body) VALUES(?, ?, ?, ?, ?)')
           .run(conv.id, ctx.role, ctx.id, check.reason, text);
         return json(res, 200, { blocked: true, message: 'ممنوع ترسل أرقام تلفون في الشات. خلي التواصل داخل التطبيق.' });
       }
-      const info = db.prepare("INSERT INTO messages(conversation_id, sender_role, sender_id, kind, body, expires_at) VALUES(?, ?, ?, ?, ?, datetime('now', ?))")
+      const info = await db.prepare("INSERT INTO messages(conversation_id, sender_role, sender_id, kind, body, expires_at) VALUES(?, ?, ?, ?, ?, datetime('now', ?))")
         .run(conv.id, ctx.role, ctx.id, 'text', text, `+${TEXT_TTL_DAYS} days`);
-      const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(info.lastInsertRowid));
-      db.prepare("UPDATE conversations SET last_message_at = datetime('now') WHERE id = ?").run(conv.id);
+      const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(info.lastInsertRowid));
+      await db.prepare("UPDATE conversations SET last_message_at = datetime('now') WHERE id = ?").run(conv.id);
       const view = messageView(row, ctx.role);
       broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
       return json(res, 201, { message: view });
@@ -475,11 +480,11 @@ async function api(req, res, pathname, query) {
     if (!allowed.some((a) => mime.startsWith(a))) return json(res, 400, { error: 'audio_type', message: 'نوع التسجيل غير مدعوم' });
     const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : mime.includes('mpeg') ? 'mp3' : mime.includes('wav') ? 'wav' : 'webm';
     const fileName = `${crypto.randomUUID()}.${ext}`;
-    fs.writeFileSync(path.join(VOICE_DIR, fileName), buffer);
-    const info = db.prepare("INSERT INTO messages(conversation_id, sender_role, sender_id, kind, body, voice_file, voice_mime, duration_ms, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))")
+    await storage.put(`voice/${fileName}`, buffer, mime);
+    const info = await db.prepare("INSERT INTO messages(conversation_id, sender_role, sender_id, kind, body, voice_file, voice_mime, duration_ms, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))")
       .run(conv.id, ctx.role, ctx.id, 'voice', '', fileName, mime, duration, `+${VOICE_TTL_DAYS} days`);
-    const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(info.lastInsertRowid));
-    db.prepare("UPDATE conversations SET last_message_at = datetime('now') WHERE id = ?").run(conv.id);
+    const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(info.lastInsertRowid));
+    await db.prepare("UPDATE conversations SET last_message_at = datetime('now') WHERE id = ?").run(conv.id);
     const view = messageView(row, ctx.role);
     broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
     return json(res, 201, { message: view });
@@ -489,66 +494,66 @@ async function api(req, res, pathname, query) {
   m = pathname.match(/^\/api\/conversations\/(\d+)\/packages$/);
   if (m && method === 'GET') {
     if (!ctx || ctx.role === 'admin') return json(res, 401, { error: 'unauthorized' });
-    const conv = conversationFor(ctx, m[1]);
+    const conv = await conversationFor(ctx, m[1]);
     if (!conv) return json(res, 404, { error: 'not_found' });
-    const broadcaster = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
-    return json(res, 200, { packages: packagesFor(conv.broadcaster_id), currency: broadcaster.currency || getSetting('currency', 'SDG') });
+    const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
+    return json(res, 200, { packages: await packagesFor(conv.broadcaster_id), currency: broadcaster.currency || await getSetting('currency', 'SDG') });
   }
 
   // agree -> creates the agreement and returns the transfer details + reference
   m = pathname.match(/^\/api\/conversations\/(\d+)\/agree$/);
   if (m && method === 'POST') {
     if (!requireRole(ctx, 'customer')) return json(res, 401, { error: 'unauthorized' });
-    const conv = conversationFor(ctx, m[1]);
+    const conv = await conversationFor(ctx, m[1]);
     if (!conv) return json(res, 404, { error: 'not_found' });
     const body = await readBody(req);
-    const broadcaster = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
+    const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
     if (!broadcaster || !broadcaster.active) return json(res, 409, { error: 'broadcaster_inactive', message: 'المبث مش متاح حالياً' });
-    const pkgs = packagesFor(conv.broadcaster_id);
+    const pkgs = await packagesFor(conv.broadcaster_id);
     const chosen = pkgs.find((p) => p.id === Number(body.package_id)) || pkgs.find((p) => p.minutes === Number(body.minutes)) || pkgs[0];
     if (!chosen) return json(res, 409, { error: 'no_packages', message: 'المبث ما عندو باقات. كلم الإدارة.' });
-    const q = { minutes: chosen.minutes, pricePerMinute: Math.round(chosen.price / chosen.minutes), total: chosen.price, currency: broadcaster.currency || getSetting('currency', 'SDG') };
-    const flow = getSetting('payment_flow', 'confirm_then_pay');
-    let agreement = db.prepare('SELECT * FROM agreements WHERE conversation_id = ?').get(conv.id);
+    const q = { minutes: chosen.minutes, pricePerMinute: Math.round(chosen.price / chosen.minutes), total: chosen.price, currency: broadcaster.currency || await getSetting('currency', 'SDG') };
+    const flow = await getSetting('payment_flow', 'confirm_then_pay');
+    let agreement = await db.prepare('SELECT * FROM agreements WHERE conversation_id = ?').get(conv.id);
     if (agreement && ['approved', 'call_ready'].includes(agreement.status)) {
-      return json(res, 200, { agreement: agreementView(agreement), transfer: transferDetails(), methods: transferMethods(), flow, next: 'status' });
+      return json(res, 200, { agreement: agreementView(agreement), transfer: await transferDetails(), methods: await transferMethods(), flow, next: 'status' });
     }
     if (!agreement) {
-      const info = db.prepare(`INSERT INTO agreements(conversation_id, customer_id, broadcaster_id, reference, status, payment_flow, payment_status, minutes, price_per_minute, total_amount, currency)
+      const info = await db.prepare(`INSERT INTO agreements(conversation_id, customer_id, broadcaster_id, reference, status, payment_flow, payment_status, minutes, price_per_minute, total_amount, currency)
         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(conv.id, conv.customer_id, conv.broadcaster_id, newReference(), flow === 'call_first' ? 'call_ready' : 'awaiting_payment', flow, flow === 'call_first' ? 'unpaid' : 'pending', q.minutes, q.pricePerMinute, q.total, q.currency);
-      agreement = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(info.lastInsertRowid));
+      agreement = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(info.lastInsertRowid));
     } else {
-      db.prepare(`UPDATE agreements SET status = ?, payment_flow = ?, minutes = ?, price_per_minute = ?, total_amount = ?, currency = ?, updated_at = datetime('now') WHERE id = ?`)
+      await db.prepare(`UPDATE agreements SET status = ?, payment_flow = ?, minutes = ?, price_per_minute = ?, total_amount = ?, currency = ?, updated_at = datetime('now') WHERE id = ?`)
         .run(flow === 'call_first' ? 'call_ready' : 'awaiting_payment', flow, q.minutes, q.pricePerMinute, q.total, q.currency, agreement.id);
-      agreement = db.prepare('SELECT * FROM agreements WHERE id = ?').get(agreement.id);
+      agreement = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(agreement.id);
     }
     broadcastToConversation(conv.id, { type: 'agreement', conversationId: conv.id, agreement: agreementView(agreement) });
 
     if (flow === 'call_first') {
       return json(res, 200, { next: 'call', flow, agreement: agreementView(agreement) });
     }
-    return json(res, 200, { next: 'transfer', flow, agreement: agreementView(agreement), transfer: transferDetails(), methods: transferMethods() });
+    return json(res, 200, { next: 'transfer', flow, agreement: agreementView(agreement), transfer: await transferDetails(), methods: await transferMethods() });
   }
 
   // agreement status (customer or broadcaster of the conversation)
   m = pathname.match(/^\/api\/agreements\/(\d+)$/);
   if (m && method === 'GET') {
     if (!ctx) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row) return json(res, 404, { error: 'not_found' });
     if (ctx.role !== 'admin') {
-      const conv = conversationFor(ctx, row.conversation_id);
+      const conv = await conversationFor(ctx, row.conversation_id);
       if (!conv) return json(res, 403, { error: 'forbidden' });
     }
-    return json(res, 200, { agreement: agreementView(row), transfer: transferDetails() });
+    return json(res, 200, { agreement: agreementView(row), transfer: await transferDetails() });
   }
 
   // customer submits the transfer: method + transaction reference
   m = pathname.match(/^\/api\/agreements\/(\d+)\/payment$/);
   if (m && method === 'POST') {
     if (!requireRole(ctx, 'customer')) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row) return json(res, 404, { error: 'not_found' });
     if (row.customer_id !== ctx.id) return json(res, 403, { error: 'forbidden' });
     if (!['awaiting_payment', 'payment_submitted'].includes(row.status)) {
@@ -557,13 +562,13 @@ async function api(req, res, pathname, query) {
     const body = await readBody(req);
     const methodId = String(body.method_id || '').trim();
     const reference = String(body.reference || '').trim();
-    const method = transferMethods().find((x) => x.id === methodId);
+    const method = (await transferMethods()).find((x) => x.id === methodId);
     if (!method) return json(res, 400, { error: 'method_required', message: 'اختار طريقة التحويل' });
     if (reference.length < 3) return json(res, 400, { error: 'reference_required', message: 'اكتب رقم عملية التحويل' });
     if (reference.length > 60) return json(res, 400, { error: 'reference_long', message: 'رقم العملية طويل شديد' });
-    db.prepare("UPDATE agreements SET transfer_method = ?, transaction_ref = ?, submitted_at = datetime('now'), status = 'payment_submitted', payment_status = 'submitted', updated_at = datetime('now') WHERE id = ?")
+    await db.prepare("UPDATE agreements SET transfer_method = ?, transaction_ref = ?, submitted_at = datetime('now'), status = 'payment_submitted', payment_status = 'submitted', updated_at = datetime('now') WHERE id = ?")
       .run(method.id, reference, row.id);
-    const updated = db.prepare('SELECT * FROM agreements WHERE id = ?').get(row.id);
+    const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(row.id);
     broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
     return json(res, 200, { agreement: agreementView(updated), message: 'وصلنا طلبك. بنراجع التحويل وبنرد عليك.' });
   }
@@ -572,10 +577,10 @@ async function api(req, res, pathname, query) {
   m = pathname.match(/^\/api\/agreements\/(\d+)\/call-token$/);
   if (m && method === 'GET') {
     if (!ctx) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row) return json(res, 404, { error: 'not_found' });
     if (ctx.role !== 'admin') {
-      const conv = conversationFor(ctx, row.conversation_id);
+      const conv = await conversationFor(ctx, row.conversation_id);
       if (!conv) return json(res, 403, { error: 'forbidden' });
     }
     if (row.status !== 'call_enabled') {
@@ -595,19 +600,19 @@ async function api(req, res, pathname, query) {
   m = pathname.match(/^\/api\/agreements\/(\d+)\/rating$/);
   if (m && (method === 'POST' || method === 'GET')) {
     if (!requireRole(ctx, 'customer')) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row) return json(res, 404, { error: 'not_found' });
     if (row.customer_id !== ctx.id) return json(res, 403, { error: 'forbidden' });
-    const existing = db.prepare('SELECT * FROM ratings WHERE agreement_id = ?').get(row.id);
+    const existing = await db.prepare('SELECT * FROM ratings WHERE agreement_id = ?').get(row.id);
     if (method === 'GET') return json(res, 200, { rating: existing ? { stars: existing.stars, comment: existing.comment, createdAt: existing.created_at } : null });
     if (existing) return json(res, 409, { error: 'already_rated', message: 'قيّمت المكالمة دي قبل كده' });
-    const finished = db.prepare('SELECT COUNT(*) c FROM call_sessions WHERE agreement_id = ? AND ended_at IS NOT NULL').get(row.id).c;
+    const finished = (await db.prepare('SELECT COUNT(*) c FROM call_sessions WHERE agreement_id = ? AND ended_at IS NOT NULL').get(row.id)).c;
     if (row.status !== 'completed' && !finished) return json(res, 409, { error: 'call_not_finished', message: 'التقييم بعد المكالمة' });
     const body = await readBody(req);
     const stars = Math.round(Number(body.stars));
     if (!(stars >= 1 && stars <= 5)) return json(res, 400, { error: 'bad_stars', message: 'اختار من ١ لـ ٥ نجوم' });
     const comment = String(body.comment || '').slice(0, 500);
-    db.prepare('INSERT INTO ratings(agreement_id, customer_id, broadcaster_id, stars, comment) VALUES(?, ?, ?, ?, ?)')
+    await db.prepare('INSERT INTO ratings(agreement_id, customer_id, broadcaster_id, stars, comment) VALUES(?, ?, ?, ?, ?)')
       .run(row.id, ctx.id, row.broadcaster_id, stars, comment);
     return json(res, 201, { rating: { stars, comment }, message: 'شكراً على تقييمك' });
   }
@@ -616,7 +621,7 @@ async function api(req, res, pathname, query) {
   m = pathname.match(/^\/api\/agreements\/(\d+)\/receipt$/);
   if (m && method === 'POST') {
     if (!requireRole(ctx, 'customer')) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row) return json(res, 404, { error: 'not_found' });
     if (row.customer_id !== ctx.id) return json(res, 403, { error: 'forbidden' });
     const body = await readBody(req);
@@ -628,10 +633,10 @@ async function api(req, res, pathname, query) {
     if (!mime.startsWith('image/')) return json(res, 400, { error: 'bad_type', message: 'الملف لازم يكون صورة' });
     const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
     const fileName = `${crypto.randomUUID()}.${ext}`;
-    fs.writeFileSync(path.join(RECEIPT_DIR, fileName), buffer);
-    db.prepare("UPDATE agreements SET receipt_file = ?, receipt_mime = ?, receipt_uploaded_at = datetime('now'), status = 'receipt_uploaded', updated_at = datetime('now') WHERE id = ?")
+    await storage.put(`receipts/${fileName}`, buffer, mime);
+    await db.prepare("UPDATE agreements SET receipt_file = ?, receipt_mime = ?, receipt_uploaded_at = datetime('now'), status = 'receipt_uploaded', updated_at = datetime('now') WHERE id = ?")
       .run(fileName, mime, row.id);
-    const updated = db.prepare('SELECT * FROM agreements WHERE id = ?').get(row.id);
+    const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(row.id);
     broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
     return json(res, 200, { agreement: agreementView(updated), message: 'وصلنا الإيصال. بنراجعه وبنجيك.' });
   }
@@ -640,13 +645,13 @@ async function api(req, res, pathname, query) {
   m = pathname.match(/^\/api\/receipts\/(\d+)$/);
   if (m && method === 'GET') {
     if (!ctx) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row || !row.receipt_file) return json(res, 404, { error: 'not_found' });
     if (ctx.role !== 'admin' && row.customer_id !== ctx.id) return json(res, 403, { error: 'forbidden' });
-    const filePath = path.join(RECEIPT_DIR, path.basename(row.receipt_file));
-    if (!fs.existsSync(filePath)) return json(res, 404, { error: 'not_found' });
-    res.writeHead(200, { 'content-type': row.receipt_mime || 'image/jpeg', 'content-length': fs.statSync(filePath).size, 'cache-control': 'private, max-age=300' });
-    fs.createReadStream(filePath).pipe(res);
+    const bytes = await storage.get(`receipts/${path.basename(row.receipt_file)}`);
+    if (!bytes) return json(res, 404, { error: 'not_found' });
+    res.writeHead(200, { 'content-type': row.receipt_mime || 'image/jpeg', 'content-length': bytes.length, 'cache-control': 'private, max-age=300' });
+    res.end(bytes);
     return;
   }
 
@@ -654,18 +659,17 @@ async function api(req, res, pathname, query) {
   m = pathname.match(/^\/api\/voice\/(\d+)$/);
   if (m && method === 'GET') {
     if (!ctx) return json(res, 401, { error: 'unauthorized' });
-    const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(m[1]));
+    const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(m[1]));
     if (!row || !row.voice_file) return json(res, 404, { error: 'not_found' });
     if (ctx.role !== 'admin') {
-      const conv = conversationFor(ctx, row.conversation_id);
+      const conv = await conversationFor(ctx, row.conversation_id);
       if (!conv) return json(res, 403, { error: 'forbidden' });
     }
-    const filePath = path.join(VOICE_DIR, path.basename(row.voice_file));
-    if (!fs.existsSync(filePath)) return json(res, 404, { error: 'not_found' });
+    const bytes = await storage.get(`voice/${path.basename(row.voice_file)}`);
+    if (!bytes) return json(res, 404, { error: 'not_found' });
     // the other side listening is the end of the clip: send it once, then delete it
     const listenerIsRecipient = ctx.role !== 'admin' && row.sender_role !== ctx.role;
-    const bytes = fs.readFileSync(filePath);
-    if (listenerIsRecipient) consumeVoice(row);
+    if (listenerIsRecipient) await consumeVoice(row);
     res.writeHead(200, { 'content-type': row.voice_mime || 'audio/webm', 'content-length': bytes.length, 'cache-control': 'no-store' });
     res.end(bytes);
     return;
@@ -673,30 +677,38 @@ async function api(req, res, pathname, query) {
 
   if (pathname.startsWith('/api/admin/')) {
     if (!requireRole(ctx, 'admin')) return json(res, 401, { error: 'unauthorized' });
+    const me = await db.prepare('SELECT * FROM admins WHERE id = ?').get(ctx.id);
+    if (!me || me.active === 0) return json(res, 403, { error: 'account_disabled', message: 'الحساب ده موقوف' });
+    if (me.role === 'supervisor') {
+      // a supervisor only follows up on the requests; everything else is the owner's
+      const allowed = pathname === '/api/admin/requests' || /^\/api\/admin\/requests\/\d+$/.test(pathname);
+      if (!allowed) return json(res, 403, { error: 'forbidden_scope', message: 'ما عندك صلاحية للحاجة دي' });
+    }
 
     if (pathname === '/api/admin/stats' && method === 'GET') {
       return json(res, 200, {
         stats: {
-          broadcasters: db.prepare('SELECT COUNT(*) c FROM broadcasters').get().c,
-          activeBroadcasters: db.prepare('SELECT COUNT(*) c FROM broadcasters WHERE active = 1').get().c,
-          customers: db.prepare('SELECT COUNT(*) c FROM customers').get().c,
-          conversations: db.prepare('SELECT COUNT(*) c FROM conversations').get().c,
-          messages: db.prepare('SELECT COUNT(*) c FROM messages').get().c,
-          blocked: db.prepare('SELECT COUNT(*) c FROM blocked_attempts').get().c,
-          agreements: db.prepare('SELECT COUNT(*) c FROM agreements').get().c,
-          receiptsPending: db.prepare("SELECT COUNT(*) c FROM agreements WHERE status = 'receipt_uploaded'").get().c
+          broadcasters: (await db.prepare('SELECT COUNT(*) c FROM broadcasters').get()).c,
+          activeBroadcasters: (await db.prepare('SELECT COUNT(*) c FROM broadcasters WHERE active = 1').get()).c,
+          customers: (await db.prepare('SELECT COUNT(*) c FROM customers').get()).c,
+          conversations: (await db.prepare('SELECT COUNT(*) c FROM conversations').get()).c,
+          messages: (await db.prepare('SELECT COUNT(*) c FROM messages').get()).c,
+          blocked: (await db.prepare('SELECT COUNT(*) c FROM blocked_attempts').get()).c,
+          agreements: (await db.prepare('SELECT COUNT(*) c FROM agreements').get()).c,
+          receiptsPending: (await db.prepare("SELECT COUNT(*) c FROM agreements WHERE status = 'receipt_uploaded'").get()).c
         }
       });
     }
 
     if (pathname === '/api/admin/broadcasters' && method === 'GET') {
-      const rows = db.prepare(`
+      const rows = await db.prepare(`
         SELECT b.*, (SELECT COUNT(*) FROM conversations c WHERE c.broadcaster_id = b.id) AS conversations,
                (SELECT COUNT(*) FROM messages m JOIN conversations c2 ON c2.id = m.conversation_id WHERE c2.broadcaster_id = b.id) AS messages
         , (SELECT COUNT(*) FROM ratings r WHERE r.broadcaster_id = b.id) AS rating_count,
                (SELECT ROUND(AVG(r.stars), 1) FROM ratings r WHERE r.broadcaster_id = b.id) AS rating_avg
         FROM broadcasters b ORDER BY b.active DESC, b.name`).all();
-      return json(res, 200, { broadcasters: rows.map((r) => ({ ...publicBroadcaster(r), phone: r.phone, conversations: r.conversations, messages: r.messages, createdAt: r.created_at, ratingCount: r.rating_count, ratingAvg: r.rating_avg, packages: packagesFor(r.id) })) });
+      const listed = await Promise.all(rows.map(async (r) => ({ ...publicBroadcaster(r), phone: r.phone, conversations: r.conversations, messages: r.messages, createdAt: r.created_at, ratingCount: r.rating_count, ratingAvg: r.rating_avg, packages: await packagesFor(r.id) })));
+      return json(res, 200, { broadcasters: listed });
     }
 
     if (pathname === '/api/admin/broadcasters' && method === 'POST') {
@@ -710,19 +722,19 @@ async function api(req, res, pathname, query) {
       if (name.length < 2) return json(res, 400, { error: 'name_required', message: 'الاسم مطلوب' });
       if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
       if (!(price > 0)) return json(res, 400, { error: 'price_invalid', message: 'السعر لازم يكون أكبر من صفر' });
-      if (db.prepare('SELECT id FROM broadcasters WHERE phone = ?').get(phone)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مستخدم' });
-      const info = db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, price_per_minute, currency) VALUES(?, ?, ?, ?, ?, ?, ?)')
-        .run(name, phone, hashPassword(password), bio, active, price, getSetting('currency', 'SDG'));
+      if (await db.prepare('SELECT id FROM broadcasters WHERE phone = ?').get(phone)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مستخدم' });
+      const info = await db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, price_per_minute, currency) VALUES(?, ?, ?, ?, ?, ?, ?)')
+        .run(name, phone, hashPassword(password), bio, active, price, await getSetting('currency', 'SDG'));
       const newId = Number(info.lastInsertRowid);
-      setPackages(newId, Array.isArray(body.packages) && body.packages.length ? body.packages : [{ minutes: 15, price: 30000 }, { minutes: 30, price: 50000 }]);
-      const row = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(newId);
-      return json(res, 201, { broadcaster: { ...publicBroadcaster(row), phone: row.phone, packages: packagesFor(newId) }, password });
+      await setPackages(newId, Array.isArray(body.packages) && body.packages.length ? body.packages : [{ minutes: 15, price: 30000 }, { minutes: 30, price: 50000 }]);
+      const row = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(newId);
+      return json(res, 201, { broadcaster: { ...publicBroadcaster(row), phone: row.phone, packages: await packagesFor(newId) }, password });
     }
 
     m = pathname.match(/^\/api\/admin\/broadcasters\/(\d+)$/);
     if (m && method === 'PATCH') {
       const id = Number(m[1]);
-      const row = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(id);
+      const row = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(id);
       if (!row) return json(res, 404, { error: 'not_found' });
       const body = await readBody(req);
       const name = body.name !== undefined ? String(body.name).trim() : row.name;
@@ -733,33 +745,34 @@ async function api(req, res, pathname, query) {
         ? Number(body.price_per_minute ?? body.pricePerMinute) : row.price_per_minute;
       if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
       if (!(price > 0)) return json(res, 400, { error: 'price_invalid', message: 'السعر لازم يكون أكبر من صفر' });
-      if (db.prepare('SELECT id FROM broadcasters WHERE phone = ? AND id != ?').get(phone, id)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مستخدم' });
-      db.prepare("UPDATE broadcasters SET name = ?, bio = ?, active = ?, phone = ?, price_per_minute = ?, updated_at = datetime('now') WHERE id = ?")
+      if (await db.prepare('SELECT id FROM broadcasters WHERE phone = ? AND id != ?').get(phone, id)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مستخدم' });
+      await db.prepare("UPDATE broadcasters SET name = ?, bio = ?, active = ?, phone = ?, price_per_minute = ?, updated_at = datetime('now') WHERE id = ?")
         .run(name, bio, active, phone, price, id);
       let password = null;
       if (body.password) {
         password = String(body.password);
-        db.prepare('UPDATE broadcasters SET password_hash = ? WHERE id = ?').run(hashPassword(password), id);
+        await db.prepare('UPDATE broadcasters SET password_hash = ? WHERE id = ?').run(hashPassword(password), id);
       }
-      if (Array.isArray(body.packages)) setPackages(id, body.packages);
-      const updated = db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(id);
-      return json(res, 200, { broadcaster: { ...publicBroadcaster(updated), phone: updated.phone, packages: packagesFor(id) }, password });
+      if (Array.isArray(body.packages)) await setPackages(id, body.packages);
+      const updated = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(id);
+      return json(res, 200, { broadcaster: { ...publicBroadcaster(updated), phone: updated.phone, packages: await packagesFor(id) }, password });
     }
 
     if (m && method === 'DELETE') {
       const id = Number(m[1]);
-      const used = db.prepare('SELECT COUNT(*) c FROM conversations WHERE broadcaster_id = ?').get(id).c;
+      const used = (await db.prepare('SELECT COUNT(*) c FROM conversations WHERE broadcaster_id = ?').get(id)).c;
       if (used > 0) {
-        db.prepare('UPDATE broadcasters SET active = 0 WHERE id = ?').run(id);
+        await db.prepare('UPDATE broadcasters SET active = 0 WHERE id = ?').run(id);
         return json(res, 200, { deleted: false, deactivated: true, message: 'عليه محادثات، فاتوقف بدل الحذف' });
       }
-      db.prepare('DELETE FROM broadcasters WHERE id = ?').run(id);
+      await db.prepare('DELETE FROM broadcasters WHERE id = ?').run(id);
       return json(res, 200, { deleted: true });
     }
 
     if (pathname === '/api/admin/customers' && method === 'GET') {
-      const rows = db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM conversations v WHERE v.customer_id = c.id) AS conversations FROM customers c ORDER BY c.created_at DESC`).all();
-      return json(res, 200, { customers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, conversations: r.conversations, blocked: !!r.blocked, blockedReason: r.blocked_reason || null, blockedAt: r.blocked_at || null, devices: db.prepare('SELECT COUNT(*) c FROM customer_devices WHERE customer_id = ?').get(r.id).c, createdAt: r.created_at })) });
+      const rows = await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM conversations v WHERE v.customer_id = c.id) AS conversations FROM customers c ORDER BY c.created_at DESC`).all();
+      const listed = await Promise.all(rows.map(async (r) => ({ id: r.id, name: r.name, phone: r.phone, conversations: r.conversations, blocked: !!r.blocked, blockedReason: r.blocked_reason || null, blockedAt: r.blocked_at || null, devices: (await db.prepare('SELECT COUNT(*) c FROM customer_devices WHERE customer_id = ?').get(r.id)).c, createdAt: r.created_at })));
+      return json(res, 200, { customers: listed });
     }
 
     m = pathname.match(/^\/api\/admin\/customers\/(\d+)\/(block|unblock)$/);
@@ -767,34 +780,34 @@ async function api(req, res, pathname, query) {
       const id = Number(m[1]);
       if (m[2] === 'block') {
         const body = await readBody(req);
-        const row = blockCustomer(id, body.reason);
+        const row = await blockCustomer(id, body.reason);
         if (!row) return json(res, 404, { error: 'not_found' });
         return json(res, 200, { customer: { id: row.id, name: row.name, phone: row.phone, blocked: true, blockedReason: row.blocked_reason } });
       }
-      const row = unblockCustomer(id);
+      const row = await unblockCustomer(id);
       if (!row) return json(res, 404, { error: 'not_found' });
       return json(res, 200, { customer: { id: row.id, name: row.name, phone: row.phone, blocked: false } });
     }
 
     if (pathname === '/api/admin/conversations' && method === 'GET') {
-      const rows = db.prepare('SELECT * FROM conversations ORDER BY COALESCE(last_message_at, created_at) DESC').all();
+      const rows = await db.prepare('SELECT * FROM conversations ORDER BY COALESCE(last_message_at, created_at) DESC').all();
       return json(res, 200, {
-        conversations: rows.map((c) => {
-          const view = conversationView(c, 'admin');
-          view.messageCount = db.prepare('SELECT COUNT(*) c FROM messages WHERE conversation_id = ?').get(c.id).c;
+        conversations: await Promise.all(rows.map(async (c) => {
+          const view = await conversationView(c, 'admin');
+          view.messageCount = (await db.prepare('SELECT COUNT(*) c FROM messages WHERE conversation_id = ?').get(c.id)).c;
           return view;
-        })
+        }))
       });
     }
 
     m = pathname.match(/^\/api\/admin\/conversations\/(\d+)\/messages$/);
     if (m && method === 'GET') {
-      const rows = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id').all(Number(m[1]));
+      const rows = await db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id').all(Number(m[1]));
       return json(res, 200, { messages: rows.map((r) => messageView(r, 'admin')) });
     }
 
     if (pathname === '/api/admin/blocked' && method === 'GET') {
-      const rows = db.prepare(`SELECT b.*, cu.name AS customer_name, br.name AS broadcaster_name
+      const rows = await db.prepare(`SELECT b.*, cu.name AS customer_name, br.name AS broadcaster_name
         FROM blocked_attempts b JOIN conversations c ON c.id = b.conversation_id
         JOIN customers cu ON cu.id = c.customer_id JOIN broadcasters br ON br.id = c.broadcaster_id
         ORDER BY b.id DESC LIMIT 200`).all();
@@ -802,14 +815,14 @@ async function api(req, res, pathname, query) {
     }
 
     if (pathname === '/api/admin/ratings' && method === 'GET') {
-      const rows = db.prepare(`SELECT r.*, cu.name AS customer_name, br.name AS broadcaster_name, a.reference
+      const rows = await db.prepare(`SELECT r.*, cu.name AS customer_name, br.name AS broadcaster_name, a.reference
         FROM ratings r JOIN customers cu ON cu.id = r.customer_id JOIN broadcasters br ON br.id = r.broadcaster_id
         JOIN agreements a ON a.id = r.agreement_id ORDER BY r.id DESC LIMIT 300`).all();
       return json(res, 200, { ratings: rows.map((r) => ({ id: r.id, stars: r.stars, comment: r.comment, createdAt: r.created_at, customerName: r.customer_name, broadcasterName: r.broadcaster_name, reference: r.reference, broadcasterId: r.broadcaster_id })) });
     }
 
     if (pathname === '/api/admin/agreements' && method === 'GET') {
-      const rows = db.prepare(`SELECT a.*, cu.name AS customer_name, br.name AS broadcaster_name, a.conversation_id
+      const rows = await db.prepare(`SELECT a.*, cu.name AS customer_name, br.name AS broadcaster_name, a.conversation_id
         FROM agreements a JOIN customers cu ON cu.id = a.customer_id JOIN broadcasters br ON br.id = a.broadcaster_id
         ORDER BY CASE a.status WHEN 'receipt_uploaded' THEN 0 WHEN 'awaiting_payment' THEN 1 ELSE 2 END, a.id DESC LIMIT 200`).all();
       return json(res, 200, { agreements: rows.map((r) => ({ ...agreementView(r), customerName: r.customer_name, broadcasterName: r.broadcaster_name, conversationId: r.conversation_id, receiptUploadedAt: r.receipt_uploaded_at })) });
@@ -818,7 +831,7 @@ async function api(req, res, pathname, query) {
     m = pathname.match(/^\/api\/admin\/agreements\/(\d+)\/review$/);
     if (m && method === 'POST') {
       const id = Number(m[1]);
-      const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
+      const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       if (!row) return json(res, 404, { error: 'not_found' });
       const body = await readBody(req);
       const decision = String(body.decision || '');
@@ -828,9 +841,9 @@ async function api(req, res, pathname, query) {
       if (decision === 'approve' && row.status !== 'payment_submitted' && row.status !== 'awaiting_payment') {
         return json(res, 409, { error: 'wrong_state', message: 'الطلب مش جاهز للمراجعة' });
       }
-      db.prepare("UPDATE agreements SET status = ?, payment_status = ?, review_note = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+      await db.prepare("UPDATE agreements SET status = ?, payment_status = ?, review_note = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
         .run(status, decision === 'approve' ? 'paid' : 'rejected', note, id);
-      const updated = db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
+      const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
       return json(res, 200, { agreement: agreementView(updated) });
     }
@@ -838,15 +851,15 @@ async function api(req, res, pathname, query) {
     m = pathname.match(/^\/api\/admin\/agreements\/(\d+)\/enable-call$/);
     if (m && method === 'POST') {
       const id = Number(m[1]);
-      const row = db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
+      const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       if (!row) return json(res, 404, { error: 'not_found' });
       if (row.status !== 'approved') return json(res, 409, { error: 'wrong_state', message: 'لازم توافق على التحويل أول' });
       const body = await readBody(req).catch(() => ({}));
       const on = body.enabled === false ? false : true;
       const status = on ? 'call_enabled' : 'approved';
-      db.prepare("UPDATE agreements SET status = ?, call_enabled_at = CASE WHEN ? THEN datetime('now') ELSE NULL END, updated_at = datetime('now') WHERE id = ?")
+      await db.prepare("UPDATE agreements SET status = ?, call_enabled_at = CASE WHEN ? THEN datetime('now') ELSE NULL END, updated_at = datetime('now') WHERE id = ?")
         .run(status, on ? 1 : 0, id);
-      const updated = db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
+      const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
       return json(res, 200, { agreement: agreementView(updated) });
     }
@@ -854,18 +867,18 @@ async function api(req, res, pathname, query) {
     if (pathname === '/api/admin/settings' && method === 'GET') {
       return json(res, 200, {
         settings: {
-          payment_flow: getSetting('payment_flow', 'confirm_then_pay'),
-          currency: getSetting('currency', 'USD'),
-          transfer_name: getSetting('transfer_name', ''),
-          transfer_number: getSetting('transfer_number', ''),
-          transfer_note: getSetting('transfer_note', ''),
-          transfer_methods: transferMethods(),
-          support_phone: getSetting('support_phone', ''),
-          social_facebook: getSetting('social_facebook', ''),
-          social_tiktok: getSetting('social_tiktok', ''),
-          social_youtube: getSetting('social_youtube', ''),
-          social_whatsapp: getSetting('social_whatsapp', ''),
-          social_facebook_group: getSetting('social_facebook_group', '')
+          payment_flow: await getSetting('payment_flow', 'confirm_then_pay'),
+          currency: await getSetting('currency', 'USD'),
+          transfer_name: await getSetting('transfer_name', ''),
+          transfer_number: await getSetting('transfer_number', ''),
+          transfer_note: await getSetting('transfer_note', ''),
+          transfer_methods: await transferMethods(),
+          support_phone: await getSetting('support_phone', ''),
+          social_facebook: await getSetting('social_facebook', ''),
+          social_tiktok: await getSetting('social_tiktok', ''),
+          social_youtube: await getSetting('social_youtube', ''),
+          social_whatsapp: await getSetting('social_whatsapp', ''),
+          social_facebook_group: await getSetting('social_facebook_group', '')
         }
       });
     }
@@ -874,48 +887,90 @@ async function api(req, res, pathname, query) {
       const body = await readBody(req);
       if (body.payment_flow) {
         if (!['confirm_then_pay', 'call_first'].includes(body.payment_flow)) return json(res, 400, { error: 'bad_value' });
-        setSetting('payment_flow', body.payment_flow);
+        await setSetting('payment_flow', body.payment_flow);
       }
       for (const key of ['currency', 'transfer_name', 'transfer_number', 'transfer_note', 'support_phone', 'social_facebook', 'social_tiktok', 'social_youtube', 'social_whatsapp', 'social_facebook_group']) {
-        if (body[key] !== undefined) setSetting(key, String(body[key]));
+        if (body[key] !== undefined) await setSetting(key, String(body[key]));
       }
       if (Array.isArray(body.transfer_methods)) {
         const cleaned = body.transfer_methods
           .map((x, i) => ({ id: String(x.id || `m${i + 1}`).slice(0, 24), name: String(x.name || '').slice(0, 60), number: String(x.number || '').slice(0, 40), note: String(x.note || '').slice(0, 120) }))
           .filter((x) => x.name);
-        setSetting('transfer_methods', JSON.stringify(cleaned));
+        await setSetting('transfer_methods', JSON.stringify(cleaned));
       }
       return json(res, 200, {
         settings: {
-          payment_flow: getSetting('payment_flow', 'confirm_then_pay'),
-          currency: getSetting('currency', 'USD'),
-          transfer_name: getSetting('transfer_name', ''),
-          transfer_number: getSetting('transfer_number', ''),
-          transfer_note: getSetting('transfer_note', ''),
-          transfer_methods: transferMethods(),
-          support_phone: getSetting('support_phone', ''),
-          social_facebook: getSetting('social_facebook', ''),
-          social_tiktok: getSetting('social_tiktok', ''),
-          social_youtube: getSetting('social_youtube', ''),
-          social_whatsapp: getSetting('social_whatsapp', ''),
-          social_facebook_group: getSetting('social_facebook_group', '')
+          payment_flow: await getSetting('payment_flow', 'confirm_then_pay'),
+          currency: await getSetting('currency', 'USD'),
+          transfer_name: await getSetting('transfer_name', ''),
+          transfer_number: await getSetting('transfer_number', ''),
+          transfer_note: await getSetting('transfer_note', ''),
+          transfer_methods: await transferMethods(),
+          support_phone: await getSetting('support_phone', ''),
+          social_facebook: await getSetting('social_facebook', ''),
+          social_tiktok: await getSetting('social_tiktok', ''),
+          social_youtube: await getSetting('social_youtube', ''),
+          social_whatsapp: await getSetting('social_whatsapp', ''),
+          social_facebook_group: await getSetting('social_facebook_group', '')
         }
       });
     }
 
+    const ownerOnly = async (req, res) => {
+      const me = await db.prepare('SELECT * FROM admins WHERE id = ?').get(ctx.id);
+      if (!me || me.role === 'supervisor') { json(res, 403, { error: 'forbidden_scope', message: 'ما عندك صلاحية للحاجة دي' }); return false; }
+      return true;
+    };
+
+    if (pathname === '/api/admin/supervisors' && method === 'GET') {
+      if (!ownerOnly(req, res)) return;
+      const rows = await db.prepare("SELECT id, username, name, role, active, created_at FROM admins WHERE role = 'supervisor' ORDER BY created_at DESC").all();
+      return json(res, 200, { supervisors: rows.map((r) => ({ id: r.id, username: r.username, name: r.name || r.username, active: !!r.active, createdAt: r.created_at })) });
+    }
+
+    if (pathname === '/api/admin/supervisors' && method === 'POST') {
+      if (!ownerOnly(req, res)) return;
+      const body = await readBody(req);
+      const name = String(body.name || '').trim().slice(0, 60);
+      const username = String(body.username || '').trim().toLowerCase().slice(0, 40);
+      const password = String(body.password || '');
+      if (name.length < 2) return json(res, 400, { error: 'name_required', message: 'اكتب اسم المشرف' });
+      if (username.length < 3) return json(res, 400, { error: 'username_short', message: 'اسم الدخول قصير' });
+      if (password.length < 6) return json(res, 400, { error: 'password_short', message: 'كلمة السر لازم ٦ حروف على الأقل' });
+      if (await db.prepare('SELECT id FROM admins WHERE username = ?').get(username)) return json(res, 409, { error: 'username_taken', message: 'اسم الدخول مستخدم' });
+      const info = await db.prepare("INSERT INTO admins(username, password_hash, role, name, created_by) VALUES(?, ?, 'supervisor', ?, ?)")
+        .run(username, hashPassword(password), name, ctx.id);
+      const row = await db.prepare('SELECT id, username, name, active, created_at FROM admins WHERE id = ?').get(Number(info.lastInsertRowid));
+      return json(res, 201, { supervisor: { id: row.id, username: row.username, name: row.name, active: true, createdAt: row.created_at } });
+    }
+
+    m = pathname.match(/^\/api\/admin\/supervisors\/(\d+)$/);
+    if (m && method === 'PATCH') {
+      if (!ownerOnly(req, res)) return;
+      const id = Number(m[1]);
+      const row = await db.prepare("SELECT * FROM admins WHERE id = ? AND role = 'supervisor'").get(id);
+      if (!row) return json(res, 404, { error: 'not_found' });
+      const body = await readBody(req);
+      if (body.active !== undefined) await db.prepare('UPDATE admins SET active = ? WHERE id = ?').run(body.active ? 1 : 0, id);
+      if (body.password) await db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hashPassword(String(body.password)), id);
+      if (body.name) await db.prepare('UPDATE admins SET name = ? WHERE id = ?').run(String(body.name).slice(0, 60), id);
+      const updated = await db.prepare('SELECT id, username, name, active FROM admins WHERE id = ?').get(id);
+      return json(res, 200, { supervisor: { id: updated.id, username: updated.username, name: updated.name, active: !!updated.active } });
+    }
+
     if (pathname === '/api/admin/requests' && method === 'GET') {
-      const rows = db.prepare('SELECT * FROM admin_requests ORDER BY CASE status WHEN \'new\' THEN 0 ELSE 1 END, created_at DESC').all();
+      const rows = await db.prepare('SELECT * FROM admin_requests ORDER BY CASE status WHEN \'new\' THEN 0 ELSE 1 END, created_at DESC').all();
       return json(res, 200, { requests: rows.map((r) => ({ id: r.id, kind: r.kind, name: r.name, phone: r.phone, message: r.message, status: r.status, note: r.note, customerId: r.customer_id, createdAt: r.created_at, handledAt: r.handled_at })) });
     }
 
     m = pathname.match(/^\/api\/admin\/requests\/(\d+)$/);
     if (m && method === 'PATCH') {
       const body = await readBody(req);
-      const row = db.prepare('SELECT * FROM admin_requests WHERE id = ?').get(Number(m[1]));
+      const row = await db.prepare('SELECT * FROM admin_requests WHERE id = ?').get(Number(m[1]));
       if (!row) return json(res, 404, { error: 'not_found' });
       const status = ['new', 'handled', 'rejected'].includes(body.status) ? body.status : row.status;
       const note = body.note !== undefined ? String(body.note).slice(0, 500) : row.note;
-      db.prepare("UPDATE admin_requests SET status = ?, note = ?, handled_at = CASE WHEN ? = 'new' THEN NULL ELSE datetime('now') END WHERE id = ?").run(status, note, status, row.id);
+      await db.prepare("UPDATE admin_requests SET status = ?, note = ?, handled_at = CASE WHEN ? = 'new' THEN NULL ELSE datetime('now') END WHERE id = ?").run(status, note, status, row.id);
       return json(res, 200, { request: { id: row.id, status } });
     }
   }
@@ -966,11 +1021,11 @@ wss.on('connection', (ws, req) => {
   if (!ctx) { ws.close(4001, 'unauthorized'); return; }
   ws.ctx = ctx;
   ws.rooms = new Set();
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.type === 'sub' && msg.conversationId) {
-      const conv = conversationFor(ws.ctx, msg.conversationId);
+      const conv = await conversationFor(ws.ctx, msg.conversationId);
       if (!conv) return;
       ws.rooms.add(conv.id);
       if (!subscribers.has(conv.id)) subscribers.set(conv.id, new Set());
@@ -1001,24 +1056,24 @@ wss.on('connection', (ws, req) => {
 const callWss = new WebSocketServer({ noServer: true });
 const callRooms = new Map(); // agreementId -> { peers: Map(peerKey -> {ws, party}), sessionId, timer, lastTick }
 
-const agreementRow = (id) => db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
+const agreementRow = async (id) => await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
 const remainingSeconds = (row) => Math.max(0, (row.minutes || 0) * 60 - (row.consumed_seconds || 0));
 
-function flushClock(room, agreementId) {
+async function flushClock(room, agreementId) {
   if (!room.lastTick) return;
   const now = Date.now();
   const delta = Math.max(0, Math.round((now - room.lastTick) / 1000));
   room.lastTick = now;
   if (delta <= 0) return;
-  const row = agreementRow(agreementId);
+  const row = await agreementRow(agreementId);
   if (!row) return;
   const consumed = Math.min((row.minutes || 0) * 60, (row.consumed_seconds || 0) + delta);
-  db.prepare('UPDATE agreements SET consumed_seconds = ? WHERE id = ?').run(consumed, agreementId);
+  await db.prepare('UPDATE agreements SET consumed_seconds = ? WHERE id = ?').run(consumed, agreementId);
 }
 
-function stopClock(room, agreementId) {
+async function stopClock(room, agreementId) {
   if (room.timer) { clearInterval(room.timer); room.timer = null; }
-  flushClock(room, agreementId);
+  await flushClock(room, agreementId);
   room.lastTick = null;
 }
 
@@ -1031,26 +1086,26 @@ function eachPeer(room, fn) {
 function startClock(room, agreementId) {
   if (room.timer) return;
   room.lastTick = Date.now();
-  room.timer = setInterval(() => {
-    flushClock(room, agreementId);
-    const row = agreementRow(agreementId);
+  room.timer = setInterval(async () => {
+    await flushClock(room, agreementId);
+    const row = await agreementRow(agreementId);
     const left = remainingSeconds(row);
     eachPeer(room, (ws) => ws.send(JSON.stringify({ type: 'tick', remainingSeconds: left })));
     if (left <= 0) {
-      stopClock(room, agreementId);
-      db.prepare("UPDATE agreements SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'call_enabled'").run(agreementId);
+      await stopClock(room, agreementId);
+      await db.prepare("UPDATE agreements SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'call_enabled'").run(agreementId);
       eachPeer(room, (ws) => { ws.send(JSON.stringify({ type: 'expired' })); ws.close(4000, 'minutes_over'); });
     }
   }, 5000);
 }
 
-function endCallSession(room, agreementId, endedBy) {
+async function endCallSession(room, agreementId, endedBy) {
   if (!room || !room.sessionId) return;
-  const session = db.prepare('SELECT * FROM call_sessions WHERE id = ?').get(room.sessionId);
+  const session = await db.prepare('SELECT * FROM call_sessions WHERE id = ?').get(room.sessionId);
   if (session && !session.ended_at) {
     const started = new Date(session.started_at.replace(' ', 'T') + 'Z').getTime();
     const seconds = Math.max(0, Math.round((Date.now() - started) / 1000));
-    db.prepare("UPDATE call_sessions SET ended_at = datetime('now'), duration_seconds = ?, ended_by = ? WHERE id = ?").run(seconds, endedBy || 'system', room.sessionId);
+    await db.prepare("UPDATE call_sessions SET ended_at = datetime('now'), duration_seconds = ?, ended_by = ? WHERE id = ?").run(seconds, endedBy || 'system', room.sessionId);
   }
   room.sessionId = null;
 }
@@ -1059,11 +1114,11 @@ function roomHasBoth(room) {
   return room.peers.has('customer') && room.peers.has('broadcaster');
 }
 
-callWss.on('connection', (ws, req) => {
+callWss.on('connection', async (ws, req) => {
   const urlObj = new URL(req.url, 'http://localhost');
   const ctx = verifyToken(urlObj.searchParams.get('token'));
   if (!ctx || ctx.role !== 'call') { ws.close(4001, 'unauthorized'); return; }
-  const agreement = agreementRow(ctx.agreementId);
+  const agreement = await agreementRow(ctx.agreementId);
   if (!agreement || agreement.status !== 'call_enabled') { ws.close(4003, 'not_enabled'); return; }
   if (remainingSeconds(agreement) <= 0) { ws.close(4004, 'no_minutes'); return; }
 
@@ -1091,19 +1146,19 @@ callWss.on('connection', (ws, req) => {
 
   if (roomHasBoth(room)) {
     if (!room.sessionId) {
-      const info = db.prepare('INSERT INTO call_sessions(agreement_id) VALUES(?)').run(key);
+      const info = await db.prepare('INSERT INTO call_sessions(agreement_id) VALUES(?)').run(key);
       room.sessionId = Number(info.lastInsertRowid);
     }
     startClock(room, key);
   }
 
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.type === 'bye') {
       stopClock(room, key);
-      endCallSession(room, key, party);
-      db.prepare("UPDATE agreements SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'call_enabled'").run(key);
+      await endCallSession(room, key, party);
+      await db.prepare("UPDATE agreements SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'call_enabled'").run(key);
       eachPeer(room, (other, otherKey) => {
         if (otherKey === peerKey) return;
         other.send(JSON.stringify({ type: 'peer-left', key: peerKey, party }));
@@ -1118,12 +1173,12 @@ callWss.on('connection', (ws, req) => {
     }
   });
 
-  ws.on('close', () => {
+  ws.on('close', async () => {
     if (room.peers.get(peerKey)?.ws === ws) room.peers.delete(peerKey);
     eachPeer(room, (other) => other.send(JSON.stringify({ type: 'peer-left', key: peerKey, party })));
     if (!roomHasBoth(room)) stopClock(room, key);
     if (room.peers.size === 0) {
-      endCallSession(room, key, 'disconnect');
+      await endCallSession(room, key, 'disconnect');
       callRooms.delete(key);
     }
   });
@@ -1140,22 +1195,28 @@ appServer.on('upgrade', (req, socket, head) => {
   }
 });
 
-purgeExpired();
-setInterval(() => { try { purgeExpired(); } catch (err) { console.error('purge failed', err.message); } }, 5 * 60 * 1000).unref();
+// nothing serves until the schema exists and the first-run seed has run
+ready.then(() => {
+  purgeExpired().catch((err) => console.error('purge failed', err.message));
+  setInterval(() => { purgeExpired().catch((err) => console.error('purge failed', err.message)); }, 5 * 60 * 1000).unref();
 
-appServer.listen(PORT, () => console.log(`app on http://localhost:${PORT}`));
-adminServer.on('upgrade', (req, socket, head) => {
-  const { pathname } = new URL(req.url, 'http://localhost');
-  if (pathname === '/ws-call') {
-    callWss.handleUpgrade(req, socket, head, (ws) => callWss.emit('connection', ws, req));
+  appServer.listen(PORT, () => console.log(`app on http://localhost:${PORT}`));
+  adminServer.on('upgrade', (req, socket, head) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/ws-call') {
+      callWss.handleUpgrade(req, socket, head, (ws) => callWss.emit('connection', ws, req));
+    } else {
+      socket.destroy();
+    }
+  });
+
+  const singlePort = process.env.SINGLE_PORT === '1' || ADMIN_PORT === PORT;
+  if (singlePort) {
+    console.log(`admin on http://localhost:${PORT}/admin/`);
   } else {
-    socket.destroy();
+    adminServer.listen(ADMIN_PORT, () => console.log(`admin on http://localhost:${ADMIN_PORT}`));
   }
+}).catch((err) => {
+  console.error('startup failed:', err);
+  process.exit(1);
 });
-
-const singlePort = process.env.SINGLE_PORT === '1' || ADMIN_PORT === PORT;
-if (singlePort) {
-  console.log(`admin on http://localhost:${PORT}/admin/`);
-} else {
-  adminServer.listen(ADMIN_PORT, () => console.log(`admin on http://localhost:${ADMIN_PORT}`));
-}

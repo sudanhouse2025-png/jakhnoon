@@ -1,0 +1,46 @@
+// First-run data: one admin, the default settings, and sample broadcasters so the
+// screens are not empty on a fresh database. Runs on both SQLite and Postgres.
+const { hashPassword } = require('./auth');
+
+module.exports = async function seed({ db, getSetting, setSetting }) {
+  const adminCount = (await db.prepare('SELECT COUNT(*) AS c FROM admins').get()).c;
+  if (adminCount === 0) {
+    await db.prepare('INSERT INTO admins(username, password_hash) VALUES(?, ?)').run('admin', hashPassword(process.env.JAKHNOON_ADMIN_PASSWORD || 'jakhnoon123'));
+  }
+  if (!await getSetting('payment_flow')) await setSetting('payment_flow', 'confirm_then_pay');
+  if (!await getSetting('currency')) await setSetting('currency', 'SDG');
+  // set from the admin panel; empty means no WhatsApp button is shown
+  if (await getSetting('support_phone') === undefined || await getSetting('support_phone') === null) await setSetting('support_phone', '');
+  if (!await getSetting('transfer_name')) await setSetting('transfer_name', 'جخنون — تجريبي');
+  if (!await getSetting('transfer_number')) await setSetting('transfer_number', '0100 0000 0000');
+  if (!await getSetting('transfer_note')) await setSetting('transfer_note', 'رقم تجريبي، بدّله من الإعدادات.');
+  if (!await getSetting('transfer_methods')) {
+    await setSetting('transfer_methods', JSON.stringify([
+      { id: 'bankak', name: 'بنكك', number: '0000 0000 0000', note: 'تجريبي — بدّله من الإعدادات' },
+      { id: 'wallet', name: 'محفظة موبايل', number: '0000 0000 0000', note: 'تجريبي — بدّله من الإعدادات' }
+    ]));
+  }
+
+  const bcCount = (await db.prepare('SELECT COUNT(*) AS c FROM broadcasters').get()).c;
+  if (bcCount === 0) {
+    const rows = [
+      ['نعمات', '0912000001', 'خريجة إعلام جامعة الخرطوم، خبرة ٣ سنين في البث الصوتي. بحب الكلام الهادي والمقابلات، وبسمع أكتر ما بحكي. بقدم جلسات استماع ومشورة بسيطة.', 1, 1500],
+      ['سارة', '0912000002', 'طالبة طب في السنة الرابعة، متطوعة في دعم نفسي للشباب. بقدم جلسات فضفضة بالعربي السوداني، وبحب القهوة والكتب.', 1, 1200],
+      ['محمد', '0912000003', 'مهندس صوت ومذيع سابق في راديو محلي. بعمل جلسات نقاش عن السفر والغربة والحياة برة السودان.', 0, 1800],
+      ['ريم', '0912000004', 'مدرّسة لغة إنجليزية، بتكلم عربي وإنجليزي. جلسات محادثة بالإنجليزي للمبتدئين ومراجعة سريعة قبل المقابلات.', 1, 2000]
+    ];
+    const insert = db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, price_per_minute) VALUES(?, ?, ?, ?, ?, ?)');
+    const pkg = db.prepare('INSERT INTO broadcaster_packages(broadcaster_id, minutes, price) VALUES(?, ?, ?)');
+    for (const [name, phone, bio, active, price] of rows) {
+      const info = await insert.run(name, phone, hashPassword('123456'), bio, active, price);
+      const id = Number(info.lastInsertRowid);
+      await pkg.run(id, 15, 30000);
+      await pkg.run(id, 30, 50000);
+    }
+  }
+
+  const custCount = (await db.prepare('SELECT COUNT(*) AS c FROM customers').get()).c;
+  if (custCount === 0) {
+    await db.prepare('INSERT INTO customers(name, phone, password_hash) VALUES(?, ?, ?)').run('مازن', '0999000001', hashPassword('123456'));
+  }
+};
