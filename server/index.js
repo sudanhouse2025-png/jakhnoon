@@ -367,6 +367,7 @@ async function api(req, res, pathname, query) {
         facebook: await getSetting('social_facebook', ''),
         tiktok: await getSetting('social_tiktok', ''),
         youtube: await getSetting('social_youtube', ''),
+        instagram: await getSetting('social_instagram', ''),
         whatsapp: await getSetting('social_whatsapp', ''),
         facebook_group: await getSetting('social_facebook_group', '')
       }
@@ -996,6 +997,7 @@ async function api(req, res, pathname, query) {
           social_facebook: await getSetting('social_facebook', ''),
           social_tiktok: await getSetting('social_tiktok', ''),
           social_youtube: await getSetting('social_youtube', ''),
+          social_instagram: await getSetting('social_instagram', ''),
           social_whatsapp: await getSetting('social_whatsapp', ''),
           social_facebook_group: await getSetting('social_facebook_group', '')
         }
@@ -1017,7 +1019,7 @@ async function api(req, res, pathname, query) {
         // effect at once, a longer one keeps what is already there
         await db.prepare(`UPDATE messages SET expires_at = datetime(created_at, '+${rounded} days') WHERE created_at IS NOT NULL`).run();
       }
-      for (const key of ['currency', 'transfer_name', 'transfer_number', 'transfer_note', 'support_phone', 'explainer_video', 'social_facebook', 'social_tiktok', 'social_youtube', 'social_whatsapp', 'social_facebook_group']) {
+      for (const key of ['currency', 'transfer_name', 'transfer_number', 'transfer_note', 'support_phone', 'explainer_video', 'social_facebook', 'social_tiktok', 'social_youtube', 'social_instagram', 'social_whatsapp', 'social_facebook_group']) {
         if (body[key] !== undefined) await setSetting(key, String(body[key]));
       }
       if (Array.isArray(body.transfer_methods)) {
@@ -1040,6 +1042,7 @@ async function api(req, res, pathname, query) {
           social_facebook: await getSetting('social_facebook', ''),
           social_tiktok: await getSetting('social_tiktok', ''),
           social_youtube: await getSetting('social_youtube', ''),
+          social_instagram: await getSetting('social_instagram', ''),
           social_whatsapp: await getSetting('social_whatsapp', ''),
           social_facebook_group: await getSetting('social_facebook_group', '')
         }

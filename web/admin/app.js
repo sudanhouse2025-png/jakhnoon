@@ -554,11 +554,12 @@ async function renderSettings() {
         <input class="input" id="support_phone" inputmode="tel" value="${escapeHtml(s.support_phone || '')}" placeholder="مثال: 0912345678">
         <div class="muted tiny" style="margin-top:6px">الرقم ده هو اللي بيظهر في شاشة الدعم جوه التطبيق، بواتساب وزر اتصال. لو فاضي، الشاشة بتقول «رقم الدعم قريباً». غيّره من هنا في أي وقت، بدون ما نعمل نسخة جديدة من التطبيق.</div>
       </div>
-      <div class="field"><label>قروب واتساب (لينك الدعوة)</label><input class="input" id="social_whatsapp" dir="ltr" value="${escapeHtml(s.social_whatsapp || '')}" placeholder="https://chat.whatsapp.com/..."></div>
+      <div class="field"><label>واتساب (قناة أو قروب — لينك كامل)</label><input class="input" id="social_whatsapp" dir="ltr" value="${escapeHtml(s.social_whatsapp || '')}" placeholder="https://wa.me/249xxxxxxxxx"><div class="muted tiny" style="margin-top:6px">أي أيقونة بدون لينك ما تظهرش للعميل. الأيقونات بتظهر تحت قايمة المبثين وفي شاشة الدعم.</div></div>
       <div class="field"><label>قروب فيسبوك</label><input class="input" id="social_facebook_group" dir="ltr" value="${escapeHtml(s.social_facebook_group || '')}" placeholder="https://facebook.com/groups/..."></div>
       <div class="field"><label>فيسبوك</label><input class="input" id="social_facebook" dir="ltr" value="${escapeHtml(s.social_facebook || '')}" placeholder="https://facebook.com/..."></div>
       <div class="field"><label>تيك توك</label><input class="input" id="social_tiktok" dir="ltr" value="${escapeHtml(s.social_tiktok || '')}" placeholder="https://tiktok.com/@..."></div>
       <div class="field"><label>يوتيوب</label><input class="input" id="social_youtube" dir="ltr" value="${escapeHtml(s.social_youtube || '')}" placeholder="https://youtube.com/@..."></div>
+      <div class="field"><label>إنستقرام</label><input class="input" id="social_instagram" dir="ltr" value="${escapeHtml(s.social_instagram || '')}" placeholder="https://instagram.com/..."></div>
       <div class="field"><label>رابط فيديو الشرح (يوتيوب أو ملف mp4) — يظهر في صفحة /start</label>
         <input class="input" id="explainer_video" dir="ltr" value="${escapeHtml(s.explainer_video || '')}" placeholder="https://youtu.be/...">
         <div class="muted tiny" style="margin-top:6px">لو فاضي، الصفحة بتورّي مكان الفيديو مكتوب عليه «قريباً».</div>
@@ -583,7 +584,7 @@ async function renderSettings() {
   qs('#save-settings').onclick = async () => {
     const flow = root.querySelector('input[name="flow"]:checked').value;
     try {
-      await api.req('/api/admin/settings', { method: 'POST', body: { payment_flow: flow, currency: qs('#currency').value, transfer_note: qs('#transfer_note').value, transfer_methods: methods, support_phone: qs('#support_phone').value.trim(), social_whatsapp: qs('#social_whatsapp').value.trim(), social_facebook_group: qs('#social_facebook_group').value.trim(), social_facebook: qs('#social_facebook').value.trim(), social_tiktok: qs('#social_tiktok').value.trim(), social_youtube: qs('#social_youtube').value.trim(), explainer_video: qs('#explainer_video').value.trim() } });
+      await api.req('/api/admin/settings', { method: 'POST', body: { payment_flow: flow, currency: qs('#currency').value, transfer_note: qs('#transfer_note').value, transfer_methods: methods, support_phone: qs('#support_phone').value.trim(), social_whatsapp: qs('#social_whatsapp').value.trim(), social_facebook_group: qs('#social_facebook_group').value.trim(), social_facebook: qs('#social_facebook').value.trim(), social_tiktok: qs('#social_tiktok').value.trim(), social_youtube: qs('#social_youtube').value.trim(), social_instagram: qs('#social_instagram').value.trim(), explainer_video: qs('#explainer_video').value.trim() } });
       qs('#save-msg').innerHTML = `<div class="notice ok" style="margin-bottom:10px">اتحفظ.</div>`;
       setTimeout(() => { const m = qs('#save-msg'); if (m) m.innerHTML = ''; }, 2500);
     } catch (err) {

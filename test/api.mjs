@@ -252,7 +252,9 @@ check('an unblocked customer can log in again', backAgain.status === 200);
 
 // --- contacting the admin: applications and block appeals reach the panel ---
 const info = await req('/api/public/info');
-check('support number is public and starts empty', info.status === 200 && info.data.supportPhone === '', JSON.stringify(info.data));
+check('support number is seeded with the owner number and the app gets it', info.status === 200 && info.data.supportPhone === '0994857753', JSON.stringify(info.data));
+check('the whatsapp icon is seeded with a wa.me link', info.data.social.whatsapp === 'https://wa.me/249994857753', JSON.stringify(info.data.social));
+check('social icons with no link stay empty', info.data.social.instagram === '' && info.data.social.facebook === '');
 
 const setPhone = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { support_phone: '0912345678' } });
 check('admin sets the contact number from settings', setPhone.status === 200 && setPhone.data.settings.support_phone === '0912345678');
@@ -264,11 +266,12 @@ const socials = await req('/api/admin/settings', { method: 'POST', token: adminT
   social_facebook_group: 'https://facebook.com/groups/jakhnoon',
   social_facebook: 'https://facebook.com/jakhnoon',
   social_tiktok: 'https://tiktok.com/@jakhnoon',
-  social_youtube: 'https://youtube.com/@jakhnoon'
+  social_youtube: 'https://youtube.com/@jakhnoon',
+  social_instagram: 'https://instagram.com/jakhnoon'
 } });
-check('admin adds the five social links', socials.status === 200 && socials.data.settings.social_youtube === 'https://youtube.com/@jakhnoon');
+check('admin adds the six social links', socials.status === 200 && socials.data.settings.social_youtube === 'https://youtube.com/@jakhnoon');
 const info3 = await req('/api/public/info');
-check('the app reads all five social links', Object.values(info3.data.social).filter(Boolean).length === 5, JSON.stringify(info3.data.social));
+check('the app reads all six social links', Object.values(info3.data.social).filter(Boolean).length === 6, JSON.stringify(info3.data.social));
 
 const cleared = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { social_tiktok: '' } });
 check('admin can remove an icon by clearing its link', cleared.status === 200 && cleared.data.settings.social_tiktok === '');

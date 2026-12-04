@@ -26,6 +26,8 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
   // set from the admin panel; empty means no WhatsApp button is shown
   // الدعم: رقم صاحب التطبيق، يظهر في زرار «الدعم» جوه التطبيق. قابل للتغيير من الإعدادات.
   if (await getSetting('support_phone') === undefined || await getSetting('support_phone') === null) await setSetting('support_phone', '0994857753');
+  // واتساب التطبيق: نفس رقم صاحب التطبيق. الباقي فاضي لحد ما يحط لينكاته.
+  if (await getSetting('social_whatsapp') === undefined || await getSetting('social_whatsapp') === null) await setSetting('social_whatsapp', 'https://wa.me/249994857753');
   if (!await getSetting('transfer_name')) await setSetting('transfer_name', 'جخنون — تجريبي');
   if (!await getSetting('transfer_number')) await setSetting('transfer_number', '0100 0000 0000');
   if (!await getSetting('transfer_note')) await setSetting('transfer_note', 'رقم تجريبي، بدّله من الإعدادات.');
