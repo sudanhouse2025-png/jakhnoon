@@ -3,7 +3,8 @@
   const vslot = document.getElementById('vslot');
   fetch('/api/public/info').then((r) => r.json()).then((info) => {
     const url = (info && info.explainerVideo) || '';
-    if (url) {
+    // the page ships with our own video; only swap it out if the admin set something else
+    if (url && url !== '/download/jakhnoon-explainer.mp4') {
       let el;
       const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]{6,})/);
       if (yt) {
@@ -20,7 +21,12 @@
         el.src = url; el.allowFullscreen = true;
       }
       vslot.remove();
+      slot.querySelectorAll('video,iframe').forEach((n) => n.remove());
       slot.appendChild(el);
+    }
+    if (info && info.apkVersion) {
+      const ver = document.getElementById('ver');
+      if (ver) ver.textContent = 'الإصدار ' + info.apkVersion;
     }
     if (info && info.supportPhone) {
       const foot = document.getElementById('foot');

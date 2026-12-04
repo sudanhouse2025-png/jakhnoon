@@ -11,7 +11,7 @@ const payments = require('./payments');
 const storage = require('./storage');
 
 // bumped on every deploy so /api/health shows which build is actually serving
-const BUILD = '2026-12-04-generic-push';
+const BUILD = '2026-12-04-explainer-video';
 const PORT = Number(process.env.PORT || 8090);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8091);
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -453,6 +453,7 @@ async function api(req, res, pathname, query) {
   if (pathname === '/api/public/info' && method === 'GET') {
     return json(res, 200, {
       supportPhone: await getSetting('support_phone', ''),
+      apkVersion: APK_VERSION,
       explainerVideo: await getSetting('explainer_video', ''),
       social: {
         facebook: await getSetting('social_facebook', ''),
@@ -1276,6 +1277,8 @@ function serveStatic(rootDir, urlPath, res) {
 // The built Android app, served from the repo so a phone can install it straight
 // from the site. Same file that was signed against the live URL.
 const APK_PATH = path.join(__dirname, '..', 'web', 'download', 'jakhnoon.apk');
+// the version shown on the download page, kept next to the file it describes
+const APK_VERSION = '2.2.0';
 function serveApk(req, res) {
   let st;
   try { st = fs.statSync(APK_PATH); } catch {
@@ -1291,6 +1294,46 @@ function serveApk(req, res) {
   });
   if (req.method === 'HEAD') { res.end(); return; }
   fs.createReadStream(APK_PATH).pipe(res);
+}
+
+// Video and poster: a phone asks for byte ranges so it can start playing before
+// the whole file lands, and can seek. No range support means no inline playback
+// on iOS at all, so this is not optional for the explainer.
+const MEDIA_DIR = path.join(__dirname, '..', 'web', 'download');
+const MEDIA = {
+  '/download/jakhnoon-explainer.mp4': { file: 'jakhnoon-explainer.mp4', type: 'video/mp4' },
+  '/download/jakhnoon-explainer-poster.jpg': { file: 'jakhnoon-explainer-poster.jpg', type: 'image/jpeg' }
+};
+function serveMedia(req, res, entry) {
+  const filePath = path.join(MEDIA_DIR, entry.file);
+  let st;
+  try { st = fs.statSync(filePath); } catch {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+    return;
+  }
+  const total = st.size;
+  const headers = { 'content-type': entry.type, 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=86400' };
+  const range = req.headers.range;
+  const m = range && /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+  if (m && (m[1] || m[2])) {
+    let start = m[1] === '' ? null : Number(m[1]);
+    let end = m[2] === '' ? null : Number(m[2]);
+    if (start === null) { start = Math.max(0, total - (end || 0)); end = total - 1; }
+    if (end === null || end >= total) end = total - 1;
+    if (start > end || start >= total) {
+      res.writeHead(416, { 'content-range': `bytes */${total}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${total}`, 'content-length': end - start + 1 });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...headers, 'content-length': total });
+  if (req.method === 'HEAD') { res.end(); return; }
+  fs.createReadStream(filePath).pipe(res);
 }
 
 // Basic hardening on every response. The app loads only its own files; the start page
@@ -1311,6 +1354,7 @@ function makeServer(kind) {
     try {
       if (pathname.startsWith('/api/')) { await api(req, res, pathname, parsed.searchParams); return; }
       if (pathname === '/download/jakhnoon.apk') { serveApk(req, res); return; }
+      if (MEDIA[pathname]) { serveMedia(req, res, MEDIA[pathname]); return; }
       if (pathname === '/start' || pathname === '/start/') { serveStatic(path.join(WEB_DIR, 'start'), '/index.html', res); return; }
       if (pathname === '/download' || pathname === '/download/') { res.writeHead(302, { location: '/start' }); res.end(); return; }
       if (pathname.startsWith('/shared/')) { serveStatic(path.join(WEB_DIR, 'shared'), pathname.slice('/shared'.length), res); return; }
