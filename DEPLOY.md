@@ -29,8 +29,10 @@ Production refuses to start without it (no known default on a live app); local r
 
 ## EthioDeploy (free, no card) - the current host
 
-Their docs: https://ethiodeploy.com/deploy/nodejs . They detect `package.json`, run `npm ci`, then
-`npm start`, and expect the app to listen on `0.0.0.0` using `PORT` (both already done).
+Their docs: https://ethiodeploy.com/deploy/nodejs . They detect the Dockerfile, route traffic to port
+3000 and require the app to listen on `PORT`. The Dockerfile sets `PORT=3000`, `EXPOSE 3000` and
+`SINGLE_PORT=1`, and the server binds `0.0.0.0`. (Without the Dockerfile they would detect
+`package.json`, run `npm ci` then `npm start`, which also works.)
 
 1. https://ethiodeploy.com -> Sign in with GitHub (his account, sudanhouse2025-png).
 2. Authorize the EthioDeploy GitHub app and give it access to the `jakhnoon` repo only.
