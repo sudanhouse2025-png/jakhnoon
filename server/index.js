@@ -1196,7 +1196,12 @@ appServer.on('upgrade', (req, socket, head) => {
 });
 
 // nothing serves until the schema exists and the first-run seed has run
-ready.then(() => {
+ready.then(async () => {
+  const bucket = await storage.ensureBucket().catch((err) => ({ error: err.message }));
+  if (bucket.error) console.error('storage bucket:', bucket.error);
+  else if (bucket.remote) console.log(`storage: bucket ${storage.BUCKET} ${bucket.created ? 'created' : 'ready'}`);
+  else console.log('storage: local folder (no Supabase keys)');
+
   purgeExpired().catch((err) => console.error('purge failed', err.message));
   setInterval(() => { purgeExpired().catch((err) => console.error('purge failed', err.message)); }, 5 * 60 * 1000).unref();
 

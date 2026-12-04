@@ -8,13 +8,15 @@ wiped on every deploy and every idle spin-down.
 ## What has to exist first
 
 1. A Supabase project (free tier), region eu-west-1.
-2. A storage bucket in it named `jakhnoon-files`, private.
+2. Nothing else. The storage bucket `jakhnoon-files` is created by the server on first boot
+   if it is missing (private, 8 MB per file, audio and image types only), so there is no
+   bucket to create by hand.
 3. Three values from Supabase → Project Settings:
    - `DATABASE_URL` - the pooled Postgres connection string (port 6543, "Session pooler" or
      "Transaction pooler" both work; the app opens at most 8 connections).
    - `SUPABASE_URL` - `https://<project-ref>.supabase.co`
    - `SUPABASE_SERVICE_KEY` - the `service_role` key. Secret: it goes straight into the host's
-     environment, never into chat or the repository.
+     environment, never into chat or the repository. It also creates the bucket.
 
 The schema is created automatically on first boot (`server/schema.sql`), and first-run data
 (one admin, default settings, four sample broadcasters) is seeded if the tables are empty.
@@ -46,6 +48,7 @@ so the first request of the day is slow. Nothing is lost while it sleeps.
 ## Tests
 
     node test/pg-smoke.mjs                    # Postgres data layer (in-process Postgres)
+    node test/storage.mjs                     # bucket creation + file round-trip (stub API)
     node test/api.mjs                         # API + chat + calls against a running server
     SKIP_DIRECT_DB=1 node test/api.mjs        # same, against a server on its own Postgres
 

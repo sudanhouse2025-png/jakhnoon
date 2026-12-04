@@ -72,4 +72,33 @@ async function remove(key) {
   } catch {}
 }
 
-module.exports = { put, get, remove, remote, BUCKET };
+// The bucket is created on first boot if it is missing, so nobody has to click it
+// into existence in the dashboard. Private: files are only reachable through the
+// server, which checks who is asking.
+async function ensureBucket() {
+  if (!remote) return { created: false, remote: false };
+  const url = `${URL_BASE}/storage/v1/bucket/${encodeURIComponent(BUCKET)}`;
+  const headers = { authorization: `Bearer ${KEY}`, apikey: KEY };
+  const head = await fetch(url, { headers });
+  if (head.ok) return { created: false, remote: true };
+  if (head.status !== 404 && head.status !== 400) {
+    return { created: false, remote: true, error: `bucket check failed (${head.status})` };
+  }
+  const res = await fetch(`${URL_BASE}/storage/v1/bucket`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      id: BUCKET,
+      name: BUCKET,
+      public: false,
+      file_size_limit: 8 * 1024 * 1024,
+      allowed_mime_types: ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/aac', 'audio/wav', 'image/jpeg', 'image/png', 'image/webp']
+    })
+  });
+  if (!res.ok && res.status !== 409) {
+    return { created: false, remote: true, error: `bucket create failed (${res.status}): ${(await res.text()).slice(0, 200)}` };
+  }
+  return { created: res.ok, remote: true };
+}
+
+module.exports = { put, get, remove, ensureBucket, remote, BUCKET };
