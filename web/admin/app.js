@@ -127,6 +127,7 @@ async function renderDashboard() {
       <div class="muted small" id="usage-line" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">${usageLine(cleanup.usage)}</div>
       <div id="cleanup-msg"></div>
     </div>
+    <div id="action-msg"></div>
     <div class="section"><h3>بانتظار المراجعة</h3><span class="count">${pending.length}</span></div>
     ${pending.length ? pending.map(transferCard).join('') : `<div class="empty">ما في تحويلات بانتظار المراجعة.</div>`}
   `;
@@ -206,7 +207,7 @@ function transferCard(a) {
         <div><span>المبث</span>${escapeHtml(a.broadcasterName)}</div>
         <div><span>المدة</span>${a.minutes} دقيقة</div>
         <div><span>المبلغ</span><b>${money(a.total, a.currency)}</b></div>
-        <div><span>طريقة التحويل</span>${escapeHtml(a.transferMethod || '—')}</div>
+        <div><span>طريقة التحويل</span>${escapeHtml(a.transferMethodName || a.transferMethod || '—')}</div>
         <div><span>رقم العملية</span><b style="direction:ltr;display:inline-block">${escapeHtml(a.transactionRef || '—')}</b></div>
         <div><span>المتبقي من الدقايق</span>${Math.floor((a.remainingSeconds || 0) / 60)}:${String((a.remainingSeconds || 0) % 60).padStart(2, '0')}</div>
       </div>
@@ -220,20 +221,38 @@ function transferCard(a) {
     </div>`;
 }
 
+// every press that fails says why, in place, instead of looking like nothing happened
+function actionError(err) {
+  const box = qs('#action-msg');
+  if (box) {
+    box.innerHTML = `<div class="notice bad" style="margin:10px 0">${escapeHtml(err.message || 'ما قدرنا ننفذ الطلب')}</div>`;
+    box.scrollIntoView({ block: 'center' });
+  }
+}
+
 function wireTransferActions() {
   qsa('[data-approve]').forEach((b) => b.onclick = async () => {
     if (!confirm('متأكد إن المبلغ وصل فعلاً؟')) return;
-    await api.req(`/api/admin/agreements/${b.dataset.approve}/review`, { method: 'POST', body: { decision: 'approve' } });
-    show(state.view);
+    b.disabled = true;
+    try {
+      await api.req(`/api/admin/agreements/${b.dataset.approve}/review`, { method: 'POST', body: { decision: 'approve' } });
+      show(state.view);
+    } catch (err) { actionError(err); b.disabled = false; }
   });
   qsa('[data-reject]').forEach((b) => b.onclick = async () => {
     const note = prompt('سبب الرفض (اختياري):') || '';
-    await api.req(`/api/admin/agreements/${b.dataset.reject}/review`, { method: 'POST', body: { decision: 'reject', note } });
-    show(state.view);
+    b.disabled = true;
+    try {
+      await api.req(`/api/admin/agreements/${b.dataset.reject}/review`, { method: 'POST', body: { decision: 'reject', note } });
+      show(state.view);
+    } catch (err) { actionError(err); b.disabled = false; }
   });
   qsa('[data-enable]').forEach((b) => b.onclick = async () => {
-    await api.req(`/api/admin/agreements/${b.dataset.enable}/enable-call`, { method: 'POST', body: { enabled: true } });
-    show(state.view);
+    b.disabled = true;
+    try {
+      await api.req(`/api/admin/agreements/${b.dataset.enable}/enable-call`, { method: 'POST', body: { enabled: true } });
+      show(state.view);
+    } catch (err) { actionError(err); b.disabled = false; }
   });
   qsa('[data-disable]').forEach((b) => b.onclick = async () => {
     await api.req(`/api/admin/agreements/${b.dataset.disable}/enable-call`, { method: 'POST', body: { enabled: false } });

@@ -220,6 +220,21 @@ check('the second booking takes its own transfer reference', pay2.status === 200
 const stats2 = await req('/api/admin/stats', { token: adminToken });
 check('overview counts submitted transfers too', stats2.data.stats.receiptsPending >= 1 && stats2.data.stats.submittedOnly >= 1, JSON.stringify(stats2.data.stats));
 
+// --- the customer and the admin read the method by name, and a reference is locked once sent ---
+const submittedView = (await req(`/api/agreements/${agreementId2}`, { token: custToken })).data.agreement;
+check('the transfer method shows by name, not as a raw id', submittedView.transferMethodName === 'بنكك', `name=${submittedView.transferMethodName}`);
+const adminRow = (await req('/api/admin/agreements', { token: adminToken })).data.agreements.find((a) => a.id === agreementId2);
+check('the admin transfers list shows the same name', adminRow.transferMethodName === 'بنكك', `name=${adminRow.transferMethodName}`);
+const relock = await req(`/api/agreements/${agreementId2}/payment`, { method: 'POST', token: custToken, body: { method_id: agree.data.methods[0].id, reference: 'TRX-99889' } });
+check('a submitted reference is locked', relock.status === 409 && relock.data.error === 'reference_locked', JSON.stringify(relock.data));
+
+// a second broadcaster, so the same reference can be tried on another booking
+const second = await req('/api/admin/broadcasters', { method: 'POST', token: adminToken, body: { name: 'مبث تاني', phone: '0912000111', bio: 'للفحص.', price_per_minute: 2000 } });
+const conv2 = await req('/api/conversations', { method: 'POST', token: custToken, body: { broadcaster_id: second.data.broadcaster.id } });
+const agreeB = await req(`/api/conversations/${conv2.data.conversation.id}/agree`, { method: 'POST', token: custToken, body: { minutes: 15 } });
+const dupRef = await req(`/api/agreements/${agreeB.data.agreement.id}/payment`, { method: 'POST', token: custToken, body: { method_id: agreeB.data.methods[0].id, reference: 'TRX-99888' } });
+check('a reference already used on another booking is refused', dupRef.status === 409 && dupRef.data.error === 'reference_used', JSON.stringify(dupRef.data));
+
 // --- chat retention: voice clips are one-play, text expires after a week ---
 const voice2 = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'voice', audio_base64: Buffer.alloc(6000, 3).toString('base64'), duration_ms: 3800, mime: 'audio/webm' } });
 check('voice clip carries a 7-day expiry', voice2.status === 201 && !!voice2.data.message.expiresAt);

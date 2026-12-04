@@ -552,6 +552,7 @@ async function openPriceSheet() {
           </div>
         </label>`).join('')}
     </div>
+    <div id="agree-err"></div>
     <button class="btn block" id="to-transfer" style="margin-top:16px">موافق، كمّل</button>
   `);
   wrap.querySelectorAll('[data-pkg]').forEach((el) => el.onclick = () => {
@@ -560,14 +561,22 @@ async function openPriceSheet() {
     const radio = el.querySelector('input');
     if (radio) radio.checked = true;
   });
-  wrap.querySelector('#to-transfer').onclick = async () => {
-    const res = await api.req(`/api/conversations/${state.conv.id}/agree`, { method: 'POST', body: { package_id: chosen.id } });
-    state.agreement = res.agreement;
-    if (res.next === 'transfer') {
-      state.methods = res.methods || [];
-      openTransferSheet(res.agreement);
-    } else {
-      openStatusSheet(res.agreement);
+  wrap.querySelector('#to-transfer').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api.req(`/api/conversations/${state.conv.id}/agree`, { method: 'POST', body: { package_id: chosen.id } });
+      state.agreement = res.agreement;
+      if (res.next === 'transfer') {
+        state.methods = res.methods || [];
+        openTransferSheet(res.agreement);
+      } else {
+        openStatusSheet(res.agreement);
+      }
+    } catch (err) {
+      const box = wrap.querySelector('#agree-err');
+      if (box) box.innerHTML = `<div class="notice bad" style="margin-bottom:10px">${escapeHtml(err.message || 'ما قدرنا نكمل الطلب')}</div>`;
+      btn.disabled = false;
     }
   };
 }
@@ -632,7 +641,7 @@ function openStatusSheet(agreement, note) {
       <div class="kv"><span>رقم الطلب</span><b>${escapeHtml(a.reference || '')}</b></div>
       <div class="kv"><span>المدة</span><b>${a.minutes} دقيقة</b></div>
       <div class="kv"><span>المبلغ</span><b>${money(a.total, a.currency)}</b></div>
-      ${a.transferMethod ? `<div class="kv"><span>طريقة التحويل</span><b>${escapeHtml(a.transferMethod)}</b></div>` : ''}
+      ${a.transferMethodName || a.transferMethod ? `<div class="kv"><span>طريقة التحويل</span><b>${escapeHtml(a.transferMethodName || a.transferMethod)}</b></div>` : ''}
       ${a.transactionRef ? `<div class="kv"><span>رقم العملية</span><b>${escapeHtml(a.transactionRef)}</b></div>` : ''}
       <div class="kv"><span>الحالة</span><b><span class="badge ${info.badge}">${info.title}</span></b></div>
     </div>

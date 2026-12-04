@@ -182,3 +182,5 @@ ALTER TABLE broadcasters ADD COLUMN IF NOT EXISTS display_only INTEGER NOT NULL 
 -- carry the one-agreement-per-conversation constraint, so drop it here.
 ALTER TABLE agreements DROP CONSTRAINT IF EXISTS agreements_conversation_id_key;
 CREATE INDEX IF NOT EXISTS idx_agreements_conv ON agreements(conversation_id, id);
+-- the method name is copied onto the booking, so a later rename never rewrites history
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS transfer_method_name TEXT;

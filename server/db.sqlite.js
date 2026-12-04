@@ -193,6 +193,7 @@ ensureColumn('messages', 'opened_at', 'TEXT');
 ensureColumn('messages', 'purged', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('admins', 'role', "TEXT NOT NULL DEFAULT 'admin'");
 ensureColumn('admins', 'name', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('agreements', 'transfer_method_name', 'TEXT');
 ensureColumn('admins', 'active', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('admins', 'created_by', 'INTEGER');
 ensureColumn('customers', 'device_id', 'TEXT');

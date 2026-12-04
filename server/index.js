@@ -123,6 +123,7 @@ function agreementView(row) {
     currency: row.currency,
     hasReceipt: !!row.receipt_file,
     transferMethod: row.transfer_method,
+    transferMethodName: row.transfer_method_name || row.transfer_method,
     transactionRef: row.transaction_ref,
     submittedAt: row.submitted_at,
     callEnabled: row.status === 'call_enabled',
@@ -644,8 +645,11 @@ async function api(req, res, pathname, query) {
     if (row.customer_id !== ctx.id) return json(res, 403, { error: 'forbidden' });
     const payBc = await db.prepare('SELECT b.display_only FROM broadcasters b JOIN conversations c ON c.broadcaster_id = b.id WHERE c.id = ?').get(row.conversation_id);
     if (payBc && payBc.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
-    if (!['awaiting_payment', 'payment_submitted'].includes(row.status)) {
-      return json(res, 409, { error: 'wrong_state', message: 'الطلب ده اتقدم خلاص' });
+    if (row.status === 'payment_submitted' || row.status === 'receipt_uploaded') {
+      return json(res, 409, { error: 'reference_locked', message: 'رقم العملية اتقفل بعد الإرسال. لو فيه غلط كلم الإدارة.' });
+    }
+    if (!['awaiting_payment', 'rejected'].includes(row.status)) {
+      return json(res, 409, { error: 'wrong_state', message: 'الطلب ده ما بقى قابل للإرسال' });
     }
     const body = await readBody(req);
     const methodId = String(body.method_id || '').trim();
@@ -654,8 +658,11 @@ async function api(req, res, pathname, query) {
     if (!method) return json(res, 400, { error: 'method_required', message: 'اختار طريقة التحويل' });
     if (reference.length < 3) return json(res, 400, { error: 'reference_required', message: 'اكتب رقم عملية التحويل' });
     if (reference.length > 60) return json(res, 400, { error: 'reference_long', message: 'رقم العملية طويل شديد' });
-    await db.prepare("UPDATE agreements SET transfer_method = ?, transaction_ref = ?, submitted_at = datetime('now'), status = 'payment_submitted', payment_status = 'submitted', updated_at = datetime('now') WHERE id = ?")
-      .run(method.id, reference, row.id);
+    // the same transfer reference cannot pay for two different bookings
+    const used = await db.prepare('SELECT id, reference FROM agreements WHERE transaction_ref = ? AND id <> ? LIMIT 1').get(reference, row.id);
+    if (used) return json(res, 409, { error: 'reference_used', message: `رقم العملية ده مستخدم في طلب تاني (${used.reference}).` });
+    await db.prepare("UPDATE agreements SET transfer_method = ?, transfer_method_name = ?, transaction_ref = ?, submitted_at = datetime('now'), status = 'payment_submitted', payment_status = 'submitted', updated_at = datetime('now') WHERE id = ?")
+      .run(method.id, method.name, reference, row.id);
     const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(row.id);
     broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
     return json(res, 200, { agreement: agreementView(updated), message: 'وصلنا طلبك. بنراجع التحويل وبنرد عليك.' });
