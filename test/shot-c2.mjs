@@ -1,0 +1,25 @@
+import puppeteer from 'puppeteer-core';
+const BASE = 'http://127.0.0.1:8101';
+const OUT = '/downloads/jakhnoon/shots';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const j = async (p, o = {}) => {
+  const r = await fetch(BASE + p, { ...o, headers: { 'content-type': 'application/json', ...(o.headers || {}) } });
+  return [r.status, await r.json().catch(() => ({}))];
+};
+const [, admin] = await j('/api/auth/login', { method: 'POST', body: JSON.stringify({ role: 'admin', username: 'admin', password: 'jakhnoon123' }) });
+const A = { authorization: 'Bearer ' + admin.token };
+await j('/api/admin/broadcasters', { method: 'POST', headers: A, body: JSON.stringify({ name: 'مبث فحص', phone: '0900000777', bio: 'حساب فحص للاختبار.', password: 'test12345', packages: [{ minutes: 15, price: 30000 }] }) });
+const b = await puppeteer.launch({ executablePath: '/opt/google/chrome/chrome', headless: 'new', args: ['--no-sandbox'] });
+const p = await b.newPage();
+await p.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true });
+await p.goto(BASE + '/admin/', { waitUntil: 'domcontentloaded' });
+await sleep(900);
+await p.type('#password', 'jakhnoon123');
+await p.evaluate(() => { const el = Array.from(document.querySelectorAll('button')).find((x) => x.textContent.includes('دخول')); if (el) el.click(); });
+await sleep(2600);
+await p.evaluate(() => window.scrollTo(0, 900));
+await sleep(600);
+await p.screenshot({ path: `${OUT}/62-admin-test-flag.png` });
+console.log('notice:', await p.evaluate(() => { const n = document.querySelector('.notice.bad'); return n ? n.textContent.trim().slice(0, 90) : 'none'; }));
+await b.close();
+console.log('ok');

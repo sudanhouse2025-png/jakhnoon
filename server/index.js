@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { db, getSetting, setSetting, DATA_DIR, ready, dbStatus } = require('./db');
 const { hashPassword, verifyPassword, signToken, verifyToken, randomPassword } = require('./auth');
+const fcm = require('./fcm');
 const { checkMessage } = require('./phone');
 const payments = require('./payments');
 const storage = require('./storage');
@@ -355,7 +356,56 @@ async function transferDetails() {
 const subscribers = new Map();
 // every open room socket of each broadcaster, so a new request reaches him at once
 const broadcasterSockets = new Map();
+// FCM credentials: the environment wins; the settings table is the fallback so the
+// key can live on a host without an env editor. Never sent to any client.
+let fcmAccountCache = { at: 0, account: null };
+async function fcmAccount() {
+  const fromEnv = fcm.readAccount();
+  if (fromEnv) return fromEnv;
+  if (fcmAccountCache.account && Date.now() - fcmAccountCache.at < 60000) return fcmAccountCache.account;
+  try {
+    const raw = await getSetting('fcm_service_account', '');
+    const account = raw ? JSON.parse(raw) : null;
+    fcmAccountCache = { at: Date.now(), account: account && account.private_key ? account : null };
+  } catch { fcmAccountCache = { at: Date.now(), account: null }; }
+  return fcmAccountCache.account;
+}
+
+// One push per device the broadcaster signed in on. Tokens FCM rejects are dropped.
+async function pushToBroadcaster(broadcasterId, { title, body, data }) {
+  try {
+    const account = await fcmAccount();
+    if (!account) return { sent: 0, reason: 'no_service_account' };
+    const rows = await db.prepare('SELECT token FROM device_tokens WHERE broadcaster_id = ?').all(Number(broadcasterId));
+    let sent = 0;
+    for (const row of rows) {
+      const res = await fcm.send(account, { token: row.token, title, body, data });
+      if (res.ok) sent += 1;
+      else if (res.gone) await db.prepare('DELETE FROM device_tokens WHERE token = ?').run(row.token);
+      else console.error('push failed', res.status, res.error);
+    }
+    return { sent, devices: rows.length };
+  } catch (err) {
+    console.error('push error:', err.message);
+    return { sent: 0, reason: 'error' };
+  }
+}
+
+// the words a broadcaster sees in the shade, per kind of event
+const PUSH_COPY = {
+  chat: () => ({ title: 'عميل جديد في الغرفة', body: 'في عميل فتح محادثة معاك. افتح الغرفة.' }),
+  message: () => ({ title: 'رسالة جديدة', body: 'وصلك كلام جديد من عميل.' }),
+  request: () => ({ title: 'طلب مكالمة', body: 'عميل اتفق على باقة وطلب مكالمة. راجع الطلب.' })
+};
+
 function notifyBroadcaster(id, payload) {
+  // a push goes out whatever the socket says: the app may be closed
+  const copy = (PUSH_COPY[payload && payload.kind] || (() => ({ title: 'جخنون', body: 'في حاجة جديدة في الغرفة.' })))();
+  pushToBroadcaster(id, {
+    title: copy.title,
+    body: (payload && payload.text) ? String(payload.text).slice(0, 120) : copy.body,
+    data: { open: 'room', conversation_id: (payload && payload.conversationId) || '' }
+  }).catch(() => {});
   const set = broadcasterSockets.get(Number(id));
   if (!set) return;
   const text = JSON.stringify(payload);
@@ -484,6 +534,27 @@ async function api(req, res, pathname, query) {
   if (ctx && ctx.role === 'customer') {
     const me = await db.prepare('SELECT blocked FROM customers WHERE id = ?').get(ctx.id);
     if (!me || me.blocked) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
+  }
+
+  // the phone's push token, tied to the broadcaster account that just signed in
+  if (pathname === '/api/push/token' && method === 'POST') {
+    if (!requireRole(ctx, 'broadcaster')) return json(res, 401, { error: 'unauthorized' });
+    const body = await readBody(req);
+    const token = String(body.token || '').trim();
+    if (token.length < 20 || token.length > 4096) return json(res, 400, { error: 'bad_token', message: 'توكن الجهاز غير صالح' });
+    await db.prepare('DELETE FROM device_tokens WHERE token = ? AND broadcaster_id <> ?').run(token, ctx.id);
+    const existing = await db.prepare('SELECT id FROM device_tokens WHERE token = ?').get(token);
+    if (existing) await db.prepare("UPDATE device_tokens SET broadcaster_id = ?, updated_at = datetime('now') WHERE token = ?").run(ctx.id, token);
+    else await db.prepare('INSERT INTO device_tokens(broadcaster_id, token) VALUES(?, ?)').run(ctx.id, token);
+    return json(res, 200, { ok: true });
+  }
+  if (pathname === '/api/push/token' && method === 'DELETE') {
+    if (!requireRole(ctx, 'broadcaster')) return json(res, 401, { error: 'unauthorized' });
+    const body = await readBody(req).catch(() => ({}));
+    const token = String(body.token || '').trim();
+    if (token) await db.prepare('DELETE FROM device_tokens WHERE token = ? AND broadcaster_id = ?').run(token, ctx.id);
+    else await db.prepare('DELETE FROM device_tokens WHERE broadcaster_id = ?').run(ctx.id);
+    return json(res, 200, { ok: true });
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') {

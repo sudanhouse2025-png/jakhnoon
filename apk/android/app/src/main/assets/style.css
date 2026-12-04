@@ -1,0 +1,44 @@
+.hero{padding:var(--s4) 0 var(--s5)}
+.hero h1{font-size:var(--fs-26);letter-spacing:-.6px}
+.hero p{color:var(--muted);font-size:var(--fs-13);margin-top:6px}
+.tabs{display:flex;gap:6px;padding:var(--s3) var(--s4) var(--s2);background:transparent}
+.tab{flex:1;text-align:center;padding:10px;border-radius:12px;font-weight:700;font-size:var(--fs-13);background:#fff;border:1px solid var(--line);color:var(--muted);box-shadow:var(--sh-xs)}
+.tab.active{background:linear-gradient(180deg,#fff,#f4f7fe);color:var(--blue-700);border-color:var(--blue-100);box-shadow:0 6px 14px -12px rgba(31,91,216,.8)}
+
+.bcard{display:flex;gap:var(--s3);align-items:flex-start;padding:16px;background:#fff;border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-sm);transition:box-shadow .18s, transform .08s, border-color .18s}
+.bcard:hover{box-shadow:var(--sh-md);border-color:#dde6f6}
+.bcard+.bcard{margin-top:10px}
+.bcard .name{font-size:var(--fs-17);font-weight:800;letter-spacing:-.2px}
+.bcard .bio{font-size:var(--fs-13);color:var(--muted);margin-top:5px;line-height:1.65;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.list-item.package.active{border-color:var(--blue-500);box-shadow:0 0 0 3px rgba(47,107,234,.12);background:#fbfcff}
+.rating-line{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:var(--fs-12)}
+.stars-mini{color:#f5a524;letter-spacing:1px;font-size:var(--fs-13)}
+.rating-line b{font-weight:800;font-size:var(--fs-13)}
+.divider{height:1px;background:var(--line-2);margin:13px 0 11px}
+.bcard .foot{display:flex;align-items:center;gap:var(--s2)}
+.price-block{display:flex;align-items:baseline;gap:5px}
+.price-block .per{font-size:var(--fs-11);color:var(--faint);font-weight:600}
+.bcard.inactive{opacity:1;background:#fcfdff}
+.bcard.inactive .avatar{background:linear-gradient(160deg,#f2f5fa,#e9eef6);color:#93a1b5;border-color:#e6ecf4}
+
+.chat-head{display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(255,255,255,.94);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}
+.chat-head .name{font-weight:800;font-size:var(--fs-15);letter-spacing:-.2px}
+.chat-head .sub{font-size:var(--fs-11);color:var(--muted);font-weight:600}
+.agree-btn{padding:10px 16px;border-radius:12px;background:linear-gradient(180deg,#f9a03f,var(--orange-500));color:#3a2205;font-weight:800;font-size:var(--fs-13);
+  box-shadow:0 8px 16px -10px rgba(240,134,43,.95), inset 0 1px 0 rgba(255,255,255,.35)}
+.agree-btn:active{transform:translateY(1px)}
+.rec-hint{position:absolute;bottom:70px;right:0;left:0;text-align:center;font-size:var(--fs-12);color:var(--red);font-weight:700}
+.banner{margin:0 var(--s3) var(--s2);padding:11px 14px;border-radius:var(--r-md);background:var(--red-50);color:var(--red);font-size:var(--fs-13);font-weight:700;display:flex;gap:8px;align-items:center;border:1px solid #f8d5d1}
+.agr-strip{padding:10px 14px;background:linear-gradient(180deg,#fffaf2,#fff6ea);color:#8a4e06;font-size:var(--fs-12);font-weight:700;text-align:center;border-bottom:1px solid var(--orange-100)}
+.summary{background:#f8fafd;border:1px solid var(--line-2);border-radius:var(--r-md);padding:6px 14px;margin-top:var(--s2)}
+.summary .kv b{font-size:var(--fs-15)}
+.summary .kv:last-child b{color:var(--blue-700);font-size:var(--fs-20);letter-spacing:-.4px}
+
+/* advertising profiles: visible for show, not bookable */
+.bcard.ad{background:linear-gradient(180deg,#fffdf8,#fffaf0);border-color:#f3e2c4}
+.bcard.ad .avatar{background:linear-gradient(160deg,#fff3d8,#ffe8bd);color:#a8741a;border-color:#f2dfba}
+.ad-note{font-size:var(--fs-11);font-weight:600;color:var(--faint)}
+.ad-pill{white-space:nowrap;padding:7px 13px;border-radius:10px;border:1px dashed #e4cf9f;background:#fff;color:#a8741a;font-weight:800;font-size:var(--fs-11)}
+.badge.ad{background:#fff4dd;color:#a8741a;border:1px solid #f0dcb4;font-weight:800}
+.ads-head{margin:20px 0 10px;font-size:var(--fs-13);font-weight:800;color:#8a6a2a;display:flex;align-items:baseline;gap:8px}
+.ads-head small{font-weight:600;color:var(--faint);font-size:var(--fs-11)}

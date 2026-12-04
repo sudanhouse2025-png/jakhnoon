@@ -8,3 +8,11 @@ apk/keystore.jks
 *.apk
 *.idsig
 !web/download/jakhnoon.apk
+
+# firebase: the app config and the signing config stay off the public repo.
+# build-gradle.sh drops google-services.json in place before it builds.
+apk/android/app/google-services.json
+apk/android/local.properties
+apk/android/.gradle/
+apk/android/app/build/
+apk/android/build/

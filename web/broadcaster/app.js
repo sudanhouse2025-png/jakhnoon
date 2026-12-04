@@ -6,6 +6,21 @@ const qs = (s) => root.querySelector(s);
 const qsa = (s) => Array.from(root.querySelectorAll(s));
 const mount = (html) => { root.innerHTML = html; };
 
+// Push: the shell hands over the phone's Firebase token. We post it against this
+// broadcaster account so the server can wake the phone when a customer writes.
+function sendPushToken(token) {
+  if (!token) return;
+  api.req('/api/push/token', { method: 'POST', body: { token } }).catch(() => {});
+}
+
+function wirePush() {
+  window.JK_onFcmToken = sendPushToken;
+  window.JK_openRoom = () => { if (api.token()) { renderInbox(); } };
+  try {
+    if (window.JKNative && window.JKNative.getFcmToken) sendPushToken(window.JKNative.getFcmToken());
+  } catch {}
+}
+
 async function boot() {
   // the app hands the room its session after the single login screen
   try {
@@ -19,6 +34,7 @@ async function boot() {
   try {
     const me = await api.req('/api/auth/me');
     state.user = me.user;
+    wirePush();
     renderInbox();
   } catch { api.clear(); renderAuth(); }
 }
@@ -119,7 +135,11 @@ async function renderInbox() {
           </div>
         </div>`).join('') : `<div class="empty">ما في محادثات بعد.</div>`}
     </div>`);
-  qs('#logout').onclick = () => { api.clear(); state.user = null; renderAuth(); };
+  qs('#logout').onclick = async () => {
+    // the phone must stop getting pushes for an account that signed out
+    try { const t = window.JKNative && window.JKNative.getFcmToken ? window.JKNative.getFcmToken() : ''; await api.req('/api/push/token', { method: 'DELETE', body: { token: t || '' } }); } catch {}
+    api.clear(); state.user = null; renderAuth();
+  };
   qsa('[data-conv]').forEach((el) => el.onclick = () => openChat(Number(el.dataset.conv)));
 }
 

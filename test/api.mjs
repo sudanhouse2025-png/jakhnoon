@@ -461,6 +461,19 @@ check('repeated wrong passwords get locked out', lastTry.status === 429 && lastT
 const rightWhileLocked = await req('/api/auth/login', { method: 'POST', body: { phone: brutePhone, password: 'rightpass1' } });
 check('the lockout also stops the right password for a while', rightWhileLocked.status === 429);
 
+// --- push tokens: the phone registers against the broadcaster account ---
+const PUSH_TOKEN = 'fcm_test_token_1234567890abcdef';
+const pushSave = await req('/api/push/token', { method: 'POST', token: bcToken, body: { token: PUSH_TOKEN } });
+check('a broadcaster saves its push token', pushSave.status === 200, JSON.stringify(pushSave.data));
+const pushAgain = await req('/api/push/token', { method: 'POST', token: bcToken, body: { token: PUSH_TOKEN } });
+check('saving the same token twice is fine', pushAgain.status === 200);
+const pushAsCustomer = await req('/api/push/token', { method: 'POST', token: custToken, body: { token: 'fcm_other_token_1234567890' } });
+check('only a broadcaster can register a push token', pushAsCustomer.status === 401);
+const pushShort = await req('/api/push/token', { method: 'POST', token: bcToken, body: { token: 'short' } });
+check('a junk token is refused', pushShort.status === 400 && pushShort.data.error === 'bad_token');
+const pushDel = await req('/api/push/token', { method: 'DELETE', token: bcToken, body: { token: PUSH_TOKEN } });
+check('logging out removes the push token', pushDel.status === 200);
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 process.exit(failed.length ? 1 : 0);
