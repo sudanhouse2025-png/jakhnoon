@@ -11,6 +11,14 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
     if (!adminPassword) throw new Error('JAKHNOON_ADMIN_PASSWORD must be set before the first production boot');
     await db.prepare('INSERT INTO admins(username, password_hash) VALUES(?, ?)').run('admin', hashPassword(adminPassword));
   }
+  // Recovery path: an admin who forgot the password sets a new JAKHNOON_ADMIN_PASSWORD
+  // and JAKHNOON_RESET_ADMIN=1, redeploys, then removes the reset flag. Without the flag
+  // the variable only ever applies to the first boot, which is why it alone does nothing.
+  if (process.env.JAKHNOON_RESET_ADMIN === '1' && process.env.JAKHNOON_ADMIN_PASSWORD) {
+    const changed = await db.prepare("UPDATE admins SET password_hash = ? WHERE username = 'admin'").run(hashPassword(process.env.JAKHNOON_ADMIN_PASSWORD));
+    if (changed.changes) console.log('admin password reset from JAKHNOON_ADMIN_PASSWORD; remove JAKHNOON_RESET_ADMIN now');
+  }
+
   if (!await getSetting('payment_flow')) await setSetting('payment_flow', 'confirm_then_pay');
   if (!await getSetting('currency')) await setSetting('currency', 'SDG');
   // set from the admin panel; empty means no WhatsApp button is shown
