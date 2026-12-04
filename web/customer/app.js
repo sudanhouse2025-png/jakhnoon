@@ -62,6 +62,43 @@ function paintSocial() {
   });
 }
 
+// Support lives inside the app: one button, one screen. The number comes from the
+// admin settings, so he can change it without a rebuild. With no number set the
+// screen still opens and says it is coming, instead of failing.
+function renderSupport() {
+  mount(`
+    <div class="app" style="min-height:100vh">
+      <div class="chat-head">
+        <button class="icon-btn" id="back" style="width:38px;height:38px">←</button>
+        <div style="flex:1;min-width:0">
+          <div class="name">الدعم</div>
+          <div class="sub">إحنا هنا لو احتجت أي حاجة</div>
+        </div>
+      </div>
+      <div class="content">
+        <div class="card">
+          <div class="muted small" style="font-weight:700">رقم الدعم</div>
+          <div id="sup-body"><div class="muted small" style="margin-top:8px">جاري التحميل…</div></div>
+        </div>
+        <div id="social"></div>
+      </div>
+    </div>`);
+  qs('#back').onclick = () => renderHome();
+  paintSocial();
+  loadSupport().then((phone) => {
+    const box = qs('#sup-body');
+    if (!box) return;
+    if (!phone) {
+      box.innerHTML = `<div class="empty" style="margin-top:10px">رقم الدعم قريباً — بنجهزه ليك.<br><span class="muted tiny">لو عندك مشكلة مستعجلة، جرّب تاني بعد شوية.</span></div>`;
+      return;
+    }
+    box.innerHTML = `
+      <div style="font-size:22px;font-weight:800;direction:ltr;text-align:right;margin-top:6px">${escapeHtml(phone)}</div>
+      <a class="btn block wa" href="${waLink(phone, 'مرحبا، محتاج مساعدة في جخنون')}" target="_blank" rel="noopener" style="margin-top:12px">راسلنا على واتساب</a>
+      <a class="btn block line" href="tel:${String(phone).replace(/[^\d+]/g, '')}" style="margin-top:8px">اتصل بالإدارة</a>`;
+  });
+}
+
 function contactBlock(prefillPhone = '') {
   return `
     <div class="card" style="margin-top:14px">
@@ -172,6 +209,7 @@ function renderHome() {
       <div class="brand"><img class="mark-img" src="${LOGO_SRC}" alt="جخنون"><div>جخنون<small>JAKHNOON</small></div></div>
       <div class="spacer"></div>
       <div class="avatar-chip">${escapeHtml((state.user?.name || '؟').slice(0, 2))}</div>
+      <button class="btn sm line" id="support">الدعم</button>
       <button class="btn sm line" id="logout">خروج</button>
     </div>
     <div class="tabs">
@@ -183,6 +221,7 @@ function renderHome() {
   `);
   paintSocial();
   qs('#logout').onclick = () => { api.clear(); state.user = null; renderAuth(); };
+  qs('#support').onclick = () => renderSupport();
   qsa('[data-tab]').forEach((b) => b.onclick = () => { state.tab = b.dataset.tab; renderHome(); });
   if (state.tab === 'broadcasters') renderBroadcasters();
   else renderConversations();

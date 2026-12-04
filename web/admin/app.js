@@ -550,9 +550,9 @@ async function renderSettings() {
       </div>
       <div class="field"><label>ملاحظة عامة للتحويل</label><input class="input" id="transfer_note" value="${escapeHtml(s.transfer_note || '')}"></div>
       <h3 style="font-size:16px;margin:18px 0 10px;padding-top:14px;border-top:1px solid var(--line)">التواصل وروابط السوشيال</h3>
-      <div class="field"><label>رقم واتساب الإدارة (اللي يظهر للعميل المحظور وللمبثين الجدد)</label>
+      <div class="field"><label>رقم الدعم (زرار «الدعم» جوه التطبيق + واتساب العميل المحظور + طلبات المبثين)</label>
         <input class="input" id="support_phone" inputmode="tel" value="${escapeHtml(s.support_phone || '')}" placeholder="مثال: 0912345678">
-        <div class="muted tiny" style="margin-top:6px">لو فاضي، الزرار ما يظهرش. الرقم يفتح واتساب من برة التطبيق.</div>
+        <div class="muted tiny" style="margin-top:6px">الرقم ده هو اللي بيظهر في شاشة الدعم جوه التطبيق، بواتساب وزر اتصال. لو فاضي، الشاشة بتقول «رقم الدعم قريباً». غيّره من هنا في أي وقت، بدون ما نعمل نسخة جديدة من التطبيق.</div>
       </div>
       <div class="field"><label>قروب واتساب (لينك الدعوة)</label><input class="input" id="social_whatsapp" dir="ltr" value="${escapeHtml(s.social_whatsapp || '')}" placeholder="https://chat.whatsapp.com/..."></div>
       <div class="field"><label>قروب فيسبوك</label><input class="input" id="social_facebook_group" dir="ltr" value="${escapeHtml(s.social_facebook_group || '')}" placeholder="https://facebook.com/groups/..."></div>

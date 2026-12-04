@@ -24,7 +24,8 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
   // chat content is kept a week unless the admin changes it in the panel
   if (!await getSetting('retention_days')) await setSetting('retention_days', 7);
   // set from the admin panel; empty means no WhatsApp button is shown
-  if (await getSetting('support_phone') === undefined || await getSetting('support_phone') === null) await setSetting('support_phone', '');
+  // الدعم: رقم صاحب التطبيق، يظهر في زرار «الدعم» جوه التطبيق. قابل للتغيير من الإعدادات.
+  if (await getSetting('support_phone') === undefined || await getSetting('support_phone') === null) await setSetting('support_phone', '0994857753');
   if (!await getSetting('transfer_name')) await setSetting('transfer_name', 'جخنون — تجريبي');
   if (!await getSetting('transfer_number')) await setSetting('transfer_number', '0100 0000 0000');
   if (!await getSetting('transfer_note')) await setSetting('transfer_note', 'رقم تجريبي، بدّله من الإعدادات.');
