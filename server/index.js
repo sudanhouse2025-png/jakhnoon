@@ -1396,6 +1396,19 @@ ready.then(async () => {
   else if (bucket.remote) console.log(`storage: bucket ${storage.BUCKET} ${bucket.created ? 'created' : 'ready'}`);
   else console.log('storage: local folder (no Supabase keys)');
 
+  // bookings made before the name was stored carry only the method id: fill the readable name once
+  const backfillMethodNames = async () => {
+    try {
+      const methods = await transferMethods();
+      const rows = await db.prepare('SELECT id, transfer_method FROM agreements WHERE transfer_method IS NOT NULL AND transfer_method_name IS NULL').all();
+      for (const r of rows) {
+        const m = methods.find((x) => x.id === r.transfer_method);
+        if (m) await db.prepare('UPDATE agreements SET transfer_method_name = ? WHERE id = ?').run(m.name, r.id);
+      }
+    } catch (err) { console.error('method name backfill:', err.message); }
+  };
+  backfillMethodNames();
+
   purgeExpired().catch((err) => console.error('purge failed', err.message));
   setInterval(() => { purgeExpired().catch((err) => console.error('purge failed', err.message)); }, 5 * 60 * 1000).unref();
 
