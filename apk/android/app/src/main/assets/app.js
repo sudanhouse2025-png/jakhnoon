@@ -176,6 +176,18 @@ function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
         ${mode === 'login' ? `<p class="muted small" style="margin-top:12px;text-align:center">نفس الدخول للمبث — الحساب بيعرف نفسه ويفتح غرفته.</p>` : ''}
         <p class="muted small" style="margin-top:6px;text-align:center">الرقم ده بيفضل داخل التطبيق، ما بنشاركه مع أي حد.</p>
       </div>
+      <div class="card" style="margin-top:12px">
+        <h3 style="font-size:16px;margin-bottom:6px">عايزة تسجلي كمبثة؟</h3>
+        <p class="muted small" style="margin-bottom:12px">الحساب بيتفتح بعد مراجعة الإدارة. ابعتي طلبك من هنا وبنواصلك.</p>
+        <button class="btn block line" id="apply-open">ابعت طلب تسجيل كمبثة</button>
+        <div id="apply-box" class="hidden" style="margin-top:12px">
+          <div class="field"><label>الاسم</label><input class="input" id="bap-name" placeholder="اسمك"></div>
+          <div class="field"><label>رقم التلفون</label><input class="input" id="bap-phone" inputmode="tel" placeholder="09xxxxxxxx"></div>
+          <div class="field"><label>السيرة (CV)</label><textarea class="input" id="bap-msg" rows="3" placeholder="اكتبي عن نفسك: خبرتك، وشنو بتقدمي"></textarea></div>
+          <div id="bap-err"></div>
+          <button class="btn block" id="bap-send">ابعت الطلب</button>
+        </div>
+      </div>
       <a class="btn block line" href="/download/jakhnoon.apk" download style="margin-top:12px">حمّل تطبيق أندرويد (APK)</a>
       ${notice ? contactBlock(prefillPhone) : `<div class="support-row"><a class="muted small hidden" id="wa-admin" href="#" target="_blank" rel="noopener">تواصل مع الإدارة على واتساب</a></div>`}
       <div id="social"></div>
@@ -183,6 +195,20 @@ function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
   `);
   wireContact();
   paintSocial();
+  // a new broadcaster applies from here: one app, one login, no separate page
+  const applyOpen = qs('#apply-open');
+  if (applyOpen) applyOpen.onclick = () => qs('#apply-box').classList.toggle('hidden');
+  const applySend = qs('#bap-send');
+  if (applySend) applySend.onclick = async () => {
+    const errBox = qs('#bap-err');
+    errBox.innerHTML = '';
+    try {
+      const data = await api.req('/api/requests', { method: 'POST', body: { kind: 'broadcaster_application', name: qs('#bap-name').value.trim(), phone: qs('#bap-phone').value.trim(), message: qs('#bap-msg').value.trim() } });
+      qs('#apply-box').innerHTML = `<div class="notice" style="margin-top:8px">${escapeHtml(data.message)}</div>`;
+    } catch (err) {
+      errBox.innerHTML = `<div class="notice bad" style="margin-bottom:10px">${escapeHtml(err.message)}</div>`;
+    }
+  };
   qsa('[data-mode]').forEach((b) => b.onclick = () => renderAuth(b.dataset.mode));
   qs('#submit').onclick = async () => {
     const errBox = qs('#auth-error');

@@ -11,7 +11,7 @@ const payments = require('./payments');
 const storage = require('./storage');
 
 // bumped on every deploy so /api/health shows which build is actually serving
-const BUILD = '2026-12-04-start-copy';
+const BUILD = '2026-12-04-one-login';
 const PORT = Number(process.env.PORT || 8090);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8091);
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -1278,7 +1278,7 @@ function serveStatic(rootDir, urlPath, res) {
 // from the site. Same file that was signed against the live URL.
 const APK_PATH = path.join(__dirname, '..', 'web', 'download', 'jakhnoon.apk');
 // the version shown on the download page, kept next to the file it describes
-const APK_VERSION = '2.2.0';
+const APK_VERSION = '2.2.1';
 function serveApk(req, res) {
   let st;
   try { st = fs.statSync(APK_PATH); } catch {
