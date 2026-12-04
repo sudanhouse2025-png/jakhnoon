@@ -1,0 +1,16 @@
+import puppeteer from 'puppeteer-core';
+const BASE = 'http://localhost:8098';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const b = await puppeteer.launch({ executablePath: '/opt/google/chrome/chrome', headless: 'new', args: ['--no-sandbox', '--font-render-hinting=none'] });
+const p = await b.newPage();
+await p.setViewport({ width: 1180, height: 900, deviceScaleFactor: 2 });
+await p.goto(BASE + '/admin/', { waitUntil: 'domcontentloaded' });
+await sleep(800);
+await p.type('#password', 'jakhnoon123');
+await p.evaluate(() => { const el = Array.from(document.querySelectorAll('button')).find((x) => x.textContent.includes('دخول')); el.click(); });
+await sleep(1500);
+await p.evaluate(() => { const x = document.querySelector('[data-approve]'); if (x) x.click(); });
+await sleep(1500);
+await p.screenshot({ path: '/downloads/jakhnoon/shots/39-admin-switch-call-on.png' });
+await b.close();
+console.log('ok');

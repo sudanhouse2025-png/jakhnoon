@@ -40,11 +40,13 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
   // seeded on the live app too, unlike the demo accounts below.
   const adCount = (await db.prepare('SELECT COUNT(*) AS c FROM broadcasters WHERE display_only = 1').get()).c;
   if (adCount === 0) {
+    // neutral, work-focused profiles only: the owner rejected anything that reads
+    // personal or suggestive on his brand
     const ads = [
-      ['نوارة', 'خريجة كلية الموسيقى، بتغني طرب سوداني وبتقدم جلسات سماع وأغاني بالطلب. متاحة بالليل بعد العشرة.', 1],
-      ['الطيب', 'مذيع راديو سابق، بقدم حكاوي ونقاش عن الكورة والغربة والحياة. بحب الضحك والكلام الصريح.', 1],
-      ['مودة', 'طالبة هندسة، بتقدم جلسات محادثة إنجليزي للمبتدئين ومساعدة في الواجبات. عربي وإنجليزي.', 1],
-      ['كمال', 'مستشار أسري، جلسات مشورة وفضفضة بسرية تامة. خبرة عشر سنين في الإرشاد.', 0]
+      ['أستاذة سلمى', 'مدرّسة رياضيات للمرحلة الثانوية، بشرح الدروس وتحل معاك نماذج الامتحانات خطوة بخطوة.', 1],
+      ['أستاذة نوال', 'مدرّسة قرآن وتحفيظ، بتصحح التلاوة وتساعد في مراجعة الحفظ.', 1],
+      ['أستاذة رحاب', 'مذيعة راديو، بتقدم تدريب على الإلقاء والقراءة أمام الجمهور.', 1],
+      ['كابتن هبة', 'مدربة لياقة وكرة قدم للفئات السنية، بشرح التمارين وأساسيات اللياقة.', 0]
     ];
     const insertAd = db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, display_only, price_per_minute) VALUES(?, ?, ?, ?, ?, 1, 0)');
     let n = 0;
