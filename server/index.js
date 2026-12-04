@@ -11,7 +11,7 @@ const payments = require('./payments');
 const storage = require('./storage');
 
 // bumped on every deploy so /api/health shows which build is actually serving
-const BUILD = '2026-12-04-explainer-video';
+const BUILD = '2026-12-04-start-copy';
 const PORT = Number(process.env.PORT || 8090);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8091);
 const WEB_DIR = path.join(__dirname, '..', 'web');
