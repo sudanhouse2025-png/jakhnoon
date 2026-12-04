@@ -18,7 +18,9 @@ wiped on every deploy and every idle spin-down.
 
 The schema is created automatically on first boot (`server/schema.sql`), and first-run data
 (one admin, default settings, four sample broadcasters) is seeded if the tables are empty.
-The admin password comes from `JAKHNOON_ADMIN_PASSWORD` on first boot, default `jakhnoon123`.
+The first admin is `admin`, and its password comes from `JAKHNOON_ADMIN_PASSWORD` on first boot.
+Production refuses to start without it (no known default on a live app); local runs fall back to
+`jakhnoon123`. Sample broadcasters are seeded only outside production or with `SEED_SAMPLES=1`.
 
 ## Render (free)
 

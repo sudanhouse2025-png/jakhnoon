@@ -22,5 +22,7 @@ services:
         sync: false
       - key: SUPABASE_BUCKET
         value: jakhnoon-files
+      - key: JAKHNOON_ADMIN_PASSWORD
+        sync: false
       - key: DATABASE_URL
         sync: false
