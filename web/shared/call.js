@@ -159,7 +159,7 @@ $('end').onclick = () => {
   overlay('المكالمة وقفت مؤقتاً', 'الدقايق الباقية محفوظة. ترجع تكمل من المحادثة في أي وقت قبل ما تخلص.');
   // the deliberate hard end lives here, after the pause, with the warning on the button
   const hard = $('hard-end');
-  if (hard && !isAdmin) {
+  if (hard && state.role !== 'admin') {
     hard.style.display = 'inline-flex';
     hard.onclick = () => {
       if (!confirm('إغلاق المكالمة نهائياً؟ الدقايق الباقية مش هتترجع.')) return;
