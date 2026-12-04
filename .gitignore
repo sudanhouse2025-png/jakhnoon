@@ -7,3 +7,4 @@ apk/assets
 apk/keystore.jks
 *.apk
 *.idsig
+!web/download/jakhnoon.apk

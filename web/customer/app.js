@@ -121,6 +121,7 @@ function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
         <button class="btn block" id="submit" style="margin-top:6px">${mode === 'signup' ? 'أنشئ الحساب' : 'دخول'}</button>
         <p class="muted small" style="margin-top:12px;text-align:center">الرقم ده بيفضل داخل التطبيق، ما بنشاركه مع أي حد.</p>
       </div>
+      <a class="btn block line" href="/download/jakhnoon.apk" download style="margin-top:12px">حمّل تطبيق أندرويد (APK)</a>
       ${notice ? contactBlock(prefillPhone) : `<div class="support-row"><a class="muted small hidden" id="wa-admin" href="#" target="_blank" rel="noopener">تواصل مع الإدارة على واتساب</a></div>`}
       <div id="social"></div>
     </div>
@@ -177,10 +178,30 @@ function renderHome() {
   else renderConversations();
 }
 
-function renderBroadcasters() {
-  const box = qs('#list');
-  if (!state.broadcasters.length) { box.innerHTML = `<div class="empty">ما في مبثين بعد.</div>`; return; }
-  box.innerHTML = state.broadcasters.map((b) => `
+function broadcasterCard(b) {
+  const rating = b.ratingCount
+    ? `<div class="rating-line"><span class="stars-mini">${'★'.repeat(Math.round(b.ratingAvg))}${'☆'.repeat(5 - Math.round(b.ratingAvg))}</span><b>${b.ratingAvg}</b><span class="muted tiny">(${b.ratingCount} تقييم)</span></div>`
+    : `<div class="rating-line muted tiny">ما في تقييمات بعد</div>`;
+  if (b.displayOnly) {
+    return `
+    <div class="bcard ad">
+      <div class="avatar">${escapeHtml(b.name.slice(0, 2))}</div>
+      <div style="flex:1;min-width:0">
+        <div class="row" style="gap:8px">
+          <strong>${escapeHtml(b.name)}</strong>
+          <span class="badge ad">إعلان</span>
+        </div>
+        <p class="bio">${escapeHtml(b.bio || 'ما في وصف')}</p>
+        <div class="divider"></div>
+        <div class="foot">
+          <span class="ad-note">بروفايل إعلاني للعرض بس</span>
+          <div class="spacer"></div>
+          <span class="ad-pill">ما في حجز</span>
+        </div>
+      </div>
+    </div>`;
+  }
+  return `
     <div class="bcard ${b.active ? '' : 'inactive'}">
       <div class="avatar">${escapeHtml(b.name.slice(0, 2))}</div>
       <div style="flex:1;min-width:0">
@@ -189,7 +210,7 @@ function renderBroadcasters() {
           ${b.active ? `<span class="badge on"><span class="dot"></span>متاح</span>` : `<span class="badge off"><span class="dot"></span>مش متاح</span>`}
         </div>
         <p class="bio">${escapeHtml(b.bio || 'ما في وصف')}</p>
-        ${b.ratingCount ? `<div class="rating-line"><span class="stars-mini">${'★'.repeat(Math.round(b.ratingAvg))}${'☆'.repeat(5 - Math.round(b.ratingAvg))}</span><b>${b.ratingAvg}</b><span class="muted tiny">(${b.ratingCount} تقييم)</span></div>` : `<div class="rating-line muted tiny">ما في تقييمات بعد</div>`}
+        ${rating}
         <div class="divider"></div>
         <div class="foot">
           <div class="price-block">
@@ -200,8 +221,16 @@ function renderBroadcasters() {
           <button class="btn sm ${b.active ? '' : 'line'}" data-open="${b.id}">${b.active ? 'ابدا محادثة' : 'شوف المحادثة'}</button>
         </div>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+}
+
+function renderBroadcasters() {
+  const box = qs('#list');
+  if (!state.broadcasters.length) { box.innerHTML = `<div class="empty">ما في مبثين بعد.</div>`; return; }
+  const real = state.broadcasters.filter((b) => !b.displayOnly);
+  const ads = state.broadcasters.filter((b) => b.displayOnly);
+  box.innerHTML = real.map(broadcasterCard).join('')
+    + (ads.length ? `<div class="ads-head">بروفايلات إعلانية<small>للعرض بس — ما بتقدر تحجز أو تدفع معاها</small></div>` + ads.map(broadcasterCard).join('') : '');
   qsa('[data-open]').forEach((btn) => btn.onclick = () => openChat(Number(btn.dataset.open)));
 }
 

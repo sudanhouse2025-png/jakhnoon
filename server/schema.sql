@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS broadcasters (
   password_hash TEXT NOT NULL,
   bio TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
+  display_only INTEGER NOT NULL DEFAULT 0,
   price_per_minute DOUBLE PRECISION NOT NULL DEFAULT 1500,
   currency TEXT NOT NULL DEFAULT 'SDG',
   created_at TEXT NOT NULL DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')),
@@ -172,3 +173,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_conv_customer ON conversations(customer_id);
 CREATE INDEX IF NOT EXISTS idx_conv_broadcaster ON conversations(broadcaster_id);
 CREATE INDEX IF NOT EXISTS idx_messages_expiry ON messages(expires_at);
+
+-- migrations (idempotent, safe on every boot): columns added after the first release
+ALTER TABLE broadcasters ADD COLUMN IF NOT EXISTS display_only INTEGER NOT NULL DEFAULT 0;

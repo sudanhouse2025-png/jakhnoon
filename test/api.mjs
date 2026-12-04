@@ -30,6 +30,29 @@ const hasActive = list.data.broadcasters.some((b) => b.active);
 const hasInactive = list.data.broadcasters.some((b) => !b.active);
 check('list shows active and inactive broadcasters with CV', hasActive && hasInactive && list.data.broadcasters.every((b) => 'bio' in b), `${list.data.broadcasters.length} broadcasters`);
 
+// advertising profiles: visible for show, never bookable
+const ad = await req('/api/admin/broadcasters', { method: 'POST', token: adminToken, body: { name: 'نوارة', bio: 'بروفايل إعلاني للتجربة.', display_only: true, active: true } });
+check('admin adds an advertising profile with no phone and no password', ad.status === 201 && ad.data.broadcaster.displayOnly === true && !ad.data.password, `phone=${ad.data.broadcaster?.phone}`);
+
+const adList = await req('/api/broadcasters', { token: custToken });
+check('the advertising profile shows in the customer list, marked', adList.data.broadcasters.some((b) => b.id === ad.data.broadcaster.id && b.displayOnly === true));
+check('real broadcasters are not marked as advertising', adList.data.broadcasters.some((b) => b.id === created.data.broadcaster.id && b.displayOnly === false));
+
+const adChat = await req('/api/conversations', { method: 'POST', token: custToken, body: { broadcaster_id: ad.data.broadcaster.id } });
+check('no chat can be opened with an advertising profile', adChat.status === 409 && adChat.data.error === 'display_only');
+
+const flip = await req('/api/admin/broadcasters', { method: 'POST', token: adminToken, body: { name: 'تجريبي', phone: '0912777000', bio: 'للتجربة.', price_per_minute: 1000 } });
+const flipConv = await req('/api/conversations', { method: 'POST', token: custToken, body: { broadcaster_id: flip.data.broadcaster.id } });
+check('a real broadcaster still opens a chat', flipConv.status === 200);
+const flipPatch = await req(`/api/admin/broadcasters/${flip.data.broadcaster.id}`, { method: 'PATCH', token: adminToken, body: { display_only: true } });
+check('admin can switch a real profile over to advertising', flipPatch.status === 200 && flipPatch.data.broadcaster.displayOnly === true);
+const flipAgree = await req(`/api/conversations/${flipConv.data.conversation.id}/agree`, { method: 'POST', token: custToken, body: { minutes: 15 } });
+check('agree is refused on an advertising profile', flipAgree.status === 409 && flipAgree.data.error === 'display_only');
+const flipMsg = await req(`/api/conversations/${flipConv.data.conversation.id}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'مرحبا' } });
+check('messages are refused on an advertising profile', flipMsg.status === 409 && flipMsg.data.error === 'display_only');
+const adStat = await req('/api/admin/stats', { token: adminToken });
+check('admin stats count advertising profiles separately', adStat.data.stats.displayProfiles >= 1);
+
 const conv = await req('/api/conversations', { method: 'POST', token: custToken, body: { broadcaster_id: created.data.broadcaster.id } });
 check('open chat', conv.status === 200 && !!conv.data.conversation.id);
 const convId = conv.data.conversation.id;
@@ -292,6 +315,11 @@ const supOldToken = await req('/api/admin/requests', { token: supToken });
 check('their open session stops working too', supOldToken.status === 403);
 const supOn = await req(`/api/admin/supervisors/${supId}`, { method: 'PATCH', token: adminToken, body: { active: true } });
 check('admin can switch them back on', supOn.status === 200 && supOn.data.supervisor.active === true);
+
+// the built Android app is downloadable from the site itself
+const apk = await fetch(`${BASE}/download/jakhnoon.apk`);
+const apkBuf = Buffer.from(await apk.arrayBuffer());
+check('the android app downloads from the site', apk.status === 200 && apk.headers.get('content-type') === 'application/vnd.android.package-archive' && apkBuf.length > 50000, `${apkBuf.length} bytes, ${apk.headers.get('content-type')}`);
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

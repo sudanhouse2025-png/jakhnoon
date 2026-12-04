@@ -33,3 +33,12 @@
 .summary{background:#f8fafd;border:1px solid var(--line-2);border-radius:var(--r-md);padding:6px 14px;margin-top:var(--s2)}
 .summary .kv b{font-size:var(--fs-15)}
 .summary .kv:last-child b{color:var(--blue-700);font-size:var(--fs-20);letter-spacing:-.4px}
+
+/* advertising profiles: visible for show, not bookable */
+.bcard.ad{background:linear-gradient(180deg,#fffdf8,#fffaf0);border-color:#f3e2c4}
+.bcard.ad .avatar{background:linear-gradient(160deg,#fff3d8,#ffe8bd);color:#a8741a;border-color:#f2dfba}
+.ad-note{font-size:var(--fs-11);font-weight:600;color:var(--faint)}
+.ad-pill{white-space:nowrap;padding:7px 13px;border-radius:10px;border:1px dashed #e4cf9f;background:#fff;color:#a8741a;font-weight:800;font-size:var(--fs-11)}
+.badge.ad{background:#fff4dd;color:#a8741a;border:1px solid #f0dcb4;font-weight:800}
+.ads-head{margin:20px 0 10px;font-size:var(--fs-13);font-weight:800;color:#8a6a2a;display:flex;align-items:baseline;gap:8px}
+.ads-head small{font-weight:600;color:var(--faint);font-size:var(--fs-11)}

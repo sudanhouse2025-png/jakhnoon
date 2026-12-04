@@ -33,11 +33,30 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
     ]));
   }
 
+  // Advertising profiles: they sit in the customer list so the app does not open empty,
+  // and they are marked display_only so nobody can chat, pay or call them. These are
+  // seeded on the live app too, unlike the demo accounts below.
+  const adCount = (await db.prepare('SELECT COUNT(*) AS c FROM broadcasters WHERE display_only = 1').get()).c;
+  if (adCount === 0) {
+    const ads = [
+      ['نوارة', 'خريجة كلية الموسيقى، بتغني طرب سوداني وبتقدم جلسات سماع وأغاني بالطلب. متاحة بالليل بعد العشرة.', 1],
+      ['الطيب', 'مذيع راديو سابق، بقدم حكاوي ونقاش عن الكورة والغربة والحياة. بحب الضحك والكلام الصريح.', 1],
+      ['مودة', 'طالبة هندسة، بتقدم جلسات محادثة إنجليزي للمبتدئين ومساعدة في الواجبات. عربي وإنجليزي.', 1],
+      ['كمال', 'مستشار أسري، جلسات مشورة وفضفضة بسرية تامة. خبرة عشر سنين في الإرشاد.', 0]
+    ];
+    const insertAd = db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, display_only, price_per_minute) VALUES(?, ?, ?, ?, ?, 1, 0)');
+    let n = 0;
+    for (const [name, bio, active] of ads) {
+      n += 1;
+      await insertAd.run(name, `display-${n}`, hashPassword(`ad-${n}-${Math.random().toString(36).slice(2)}`), bio, active);
+    }
+  }
+
   // Sample broadcasters and a demo customer are for development only: a live app
   // must not open with four fake accounts whose password is 123456.
   const hosted = !!process.env.DATABASE_URL || process.env.NODE_ENV === 'production';
   if (process.env.SEED_SAMPLES === '1' || !hosted) {
-    const bcCount = (await db.prepare('SELECT COUNT(*) AS c FROM broadcasters').get()).c;
+    const bcCount = (await db.prepare('SELECT COUNT(*) AS c FROM broadcasters WHERE display_only = 0').get()).c;
     if (bcCount === 0) {
       const rows = [
         ['نعمات', '0912000001', 'خريجة إعلام جامعة الخرطوم، خبرة ٣ سنين في البث الصوتي. بحب الكلام الهادي والمقابلات، وبسمع أكتر ما بحكي. بقدم جلسات استماع ومشورة بسيطة.', 1, 1500],

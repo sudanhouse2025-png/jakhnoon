@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS broadcasters (
   password_hash TEXT NOT NULL,
   bio TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
+  display_only INTEGER NOT NULL DEFAULT 0,
   price_per_minute REAL NOT NULL DEFAULT 1500,
   currency TEXT NOT NULL DEFAULT 'SDG',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -200,6 +201,7 @@ ensureColumn('customers', 'blocked_at', 'TEXT');
 ensureColumn('customers', 'blocked_reason', 'TEXT');
 ensureColumn('conversations', 'purged_messages', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('conversations', 'purged_at', 'TEXT');
+ensureColumn('broadcasters', 'display_only', 'INTEGER NOT NULL DEFAULT 0');
 
 const ready = seed({ db, getSetting, setSetting });
 

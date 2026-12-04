@@ -101,7 +101,7 @@ async function renderDashboard() {
   qs('#main').innerHTML = `
     <div class="head"><div><h1>نظرة عامة</h1><div class="sub">ملخص اليوم وحالة الطلبات</div></div></div>
     <div class="grid">
-      <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.broadcasters}</div><div class="l">مبثين (${s.stats.activeBroadcasters} متاح)</div></div>
+      <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.broadcasters}</div><div class="l">مبثين (${s.stats.activeBroadcasters} متاح${s.stats.displayProfiles ? ` · ${s.stats.displayProfiles} إعلاني` : ''})</div></div>
       <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.customers}</div><div class="l">عملاء</div></div>
       <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.conversations}</div><div class="l">محادثات</div></div>
       <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.receiptsPending}</div><div class="l">تحويلات بانتظار المراجعة</div></div>
@@ -192,12 +192,12 @@ async function renderBroadcasters() {
       <tbody>
         ${data.broadcasters.map((b) => `
           <tr>
-            <td><strong>${escapeHtml(b.name)}</strong></td>
-            <td style="direction:ltr;text-align:right">${escapeHtml(b.phone)}</td>
+            <td><strong>${escapeHtml(b.name)}</strong>${b.displayOnly ? ' <span class="badge warn">إعلاني</span>' : ''}</td>
+            <td style="direction:ltr;text-align:right">${b.displayOnly ? '<span class="muted">—</span>' : escapeHtml(b.phone)}</td>
             <td style="max-width:320px"><div class="small muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${escapeHtml(b.bio || '—')}</div></td>
             <td class="small">${(b.packages || []).map((p) => `${p.minutes}د · ${money(p.price, b.currency)}`).join('<br>') || '—'}</td>
             <td>${b.ratingCount ? `<span class="stars-mini">${'★'.repeat(Math.round(b.ratingAvg))}</span> <b>${b.ratingAvg}</b> <span class="muted tiny">(${b.ratingCount})</span>` : `<span class="muted tiny">—</span>`}</td>
-            <td>${b.active ? `<span class="badge on">متاح</span>` : `<span class="badge off">موقوف</span>`}</td>
+            <td>${b.displayOnly ? `<span class="badge warn">${b.active ? 'ظاهر للإعلان' : 'إعلان موقوف'}</span>` : (b.active ? `<span class="badge on">متاح</span>` : `<span class="badge off">موقوف</span>`)}</td>
             <td>${b.conversations}</td>
             <td class="actions">
               <button class="btn sm line" data-edit="${b.id}">تعديل</button>
@@ -223,10 +223,11 @@ function broadcasterModal(id, prefill = null) {
     <div class="modal">
       <h3 style="margin-bottom:14px">${id ? 'تعديل مبث' : 'مبث جديد'}</h3>
       <div class="field"><label>الاسم</label><input class="input" id="m-name" value="${b ? escapeHtml(b.name) : ''}"></div>
-      <div class="field"><label>رقم التلفون (للدخول)</label><input class="input" id="m-phone" inputmode="tel" value="${b ? escapeHtml(b.phone) : ''}"></div>
+      <div class="field"><label>رقم التلفون (للدخول — اختياري لو بروفايل إعلاني)</label><input class="input" id="m-phone" inputmode="tel" value="${b && !b.displayOnly ? escapeHtml(b.phone) : ''}" placeholder="اتركه فاضي للبروفايل الإعلاني"></div>
       <div class="field"><label>السيرة (CV)</label><textarea class="input" id="m-bio" rows="5">${b ? escapeHtml(b.bio) : ''}</textarea></div>
+      <label class="chk-line"><input type="checkbox" id="m-display" ${b && b.displayOnly ? 'checked' : ''}> <span><b>بروفايل إعلاني</b> — يظهر للعملاء في القايمة للعرض بس، وما حد يقدر يعمل معاه محادثة ولا يدفع ولا يتصل. بدون باقات.</span></label>
       <div class="row" style="gap:12px">
-        <div class="field" style="flex:2"><label>الباقات (المدة والسعر بالجنيه)</label><div id="m-pkgs"></div><button class="btn sm ghost" id="m-add-pkg" type="button">+ باقة</button></div>
+        <div class="field" id="m-pkg-field" style="flex:2"><label>الباقات (المدة والسعر بالجنيه)</label><div id="m-pkgs"></div><button class="btn sm ghost" id="m-add-pkg" type="button">+ باقة</button></div>
         <div class="field" style="flex:1"><label>الحالة</label>
           <select class="input" id="m-active"><option value="1" ${!b || b.active ? 'selected' : ''}>متاح</option><option value="0" ${b && !b.active ? 'selected' : ''}>موقوف</option></select>
         </div>
@@ -253,6 +254,14 @@ function broadcasterModal(id, prefill = null) {
   }
   paintPkgs();
   wrap.querySelector('#m-add-pkg').onclick = () => { pkgs.push({ minutes: 60, price: 90000 }); paintPkgs(); };
+  // an advertising profile has no packages: hide the block so the form matches what is saved
+  const paintDisplay = () => {
+    const on = wrap.querySelector('#m-display').checked;
+    wrap.querySelector('#m-pkg-field').style.display = on ? 'none' : '';
+    wrap.querySelector('#m-pass').closest('.field').style.display = on ? 'none' : '';
+  };
+  wrap.querySelector('#m-display').onchange = paintDisplay;
+  paintDisplay();
   wrap.querySelector('#m-cancel').onclick = () => wrap.remove();
   wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
   wrap.querySelector('#m-save').onclick = async () => {
@@ -261,7 +270,8 @@ function broadcasterModal(id, prefill = null) {
       phone: wrap.querySelector('#m-phone').value.trim(),
       bio: wrap.querySelector('#m-bio').value.trim(),
       packages: pkgs.filter((p) => p.minutes > 0 && p.price > 0),
-      active: wrap.querySelector('#m-active').value === '1'
+      active: wrap.querySelector('#m-active').value === '1',
+      display_only: wrap.querySelector('#m-display').checked
     };
     const pass = wrap.querySelector('#m-pass').value.trim();
     if (pass) body.password = pass;

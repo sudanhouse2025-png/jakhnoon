@@ -20,6 +20,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.apk': 'application/vnd.android.package-archive',
   '.jpg': 'image/jpeg',
   '.webm': 'audio/webm',
   '.ogg': 'audio/ogg',
@@ -69,8 +70,13 @@ function auth(req) {
 }
 const requireRole = (ctx, role) => !!ctx && ctx.role === role;
 
+// Advertising profiles: real rows in the broadcaster list so the app looks alive,
+// but nothing can be booked, paid or called on them.
+const displayPhone = () => `display-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const DISPLAY_ONLY_MESSAGE = 'البروفايل ده إعلاني للعرض بس، ما بقدر تحجز مكالمة معاه.';
+
 const publicBroadcaster = (r) => ({
-  id: r.id, name: r.name, bio: r.bio, active: !!r.active,
+  id: r.id, name: r.name, bio: r.bio, active: !!r.active, displayOnly: !!r.display_only,
   pricePerMinute: r.price_per_minute, currency: r.currency,
   ratingAvg: r.rating_avg != null ? Number(r.rating_avg) : null,
   ratingCount: r.rating_count || 0
@@ -417,6 +423,7 @@ async function api(req, res, pathname, query) {
     const body = await readBody(req);
     const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(Number(body.broadcaster_id));
     if (!broadcaster) return json(res, 404, { error: 'not_found' });
+    if (broadcaster.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     let conv = await db.prepare('SELECT * FROM conversations WHERE customer_id = ? AND broadcaster_id = ?').get(ctx.id, broadcaster.id);
     if (!conv) {
       const info = await db.prepare('INSERT INTO conversations(customer_id, broadcaster_id) VALUES(?, ?)').run(ctx.id, broadcaster.id);
@@ -448,6 +455,8 @@ async function api(req, res, pathname, query) {
     if (!ctx || ctx.role === 'admin') return json(res, 401, { error: 'unauthorized' });
     const conv = await conversationFor(ctx, m[1]);
     if (!conv) return json(res, 404, { error: 'not_found' });
+    const bcRow = await db.prepare('SELECT display_only FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
+    if (bcRow && bcRow.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     const body = await readBody(req);
     const kind = body.kind === 'voice' ? 'voice' : 'text';
 
@@ -510,6 +519,7 @@ async function api(req, res, pathname, query) {
     if (!conv) return json(res, 404, { error: 'not_found' });
     const body = await readBody(req);
     const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
+    if (broadcaster && broadcaster.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     if (!broadcaster || !broadcaster.active) return json(res, 409, { error: 'broadcaster_inactive', message: 'المبث مش متاح حالياً' });
     const pkgs = await packagesFor(conv.broadcaster_id);
     const chosen = pkgs.find((p) => p.id === Number(body.package_id)) || pkgs.find((p) => p.minutes === Number(body.minutes)) || pkgs[0];
@@ -558,6 +568,8 @@ async function api(req, res, pathname, query) {
     const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(Number(m[1]));
     if (!row) return json(res, 404, { error: 'not_found' });
     if (row.customer_id !== ctx.id) return json(res, 403, { error: 'forbidden' });
+    const payBc = await db.prepare('SELECT b.display_only FROM broadcasters b JOIN conversations c ON c.broadcaster_id = b.id WHERE c.id = ?').get(row.conversation_id);
+    if (payBc && payBc.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     if (!['awaiting_payment', 'payment_submitted'].includes(row.status)) {
       return json(res, 409, { error: 'wrong_state', message: 'الطلب ده اتقدم خلاص' });
     }
@@ -585,6 +597,8 @@ async function api(req, res, pathname, query) {
       const conv = await conversationFor(ctx, row.conversation_id);
       if (!conv) return json(res, 403, { error: 'forbidden' });
     }
+    const tokBc = await db.prepare('SELECT b.display_only FROM broadcasters b JOIN conversations c ON c.broadcaster_id = b.id WHERE c.id = ?').get(row.conversation_id);
+    if (tokBc && tokBc.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     if (row.status !== 'call_enabled') {
       return json(res, 409, { error: 'call_not_enabled', message: 'المكالمة لسه ما اتشغلت، أو انتهت خلاص.' });
     }
@@ -691,7 +705,8 @@ async function api(req, res, pathname, query) {
       return json(res, 200, {
         stats: {
           broadcasters: (await db.prepare('SELECT COUNT(*) c FROM broadcasters').get()).c,
-          activeBroadcasters: (await db.prepare('SELECT COUNT(*) c FROM broadcasters WHERE active = 1').get()).c,
+          activeBroadcasters: (await db.prepare('SELECT COUNT(*) c FROM broadcasters WHERE active = 1 AND display_only = 0').get()).c,
+          displayProfiles: (await db.prepare('SELECT COUNT(*) c FROM broadcasters WHERE display_only = 1').get()).c,
           customers: (await db.prepare('SELECT COUNT(*) c FROM customers').get()).c,
           conversations: (await db.prepare('SELECT COUNT(*) c FROM conversations').get()).c,
           messages: (await db.prepare('SELECT COUNT(*) c FROM messages').get()).c,
@@ -716,19 +731,26 @@ async function api(req, res, pathname, query) {
     if (pathname === '/api/admin/broadcasters' && method === 'POST') {
       const body = await readBody(req);
       const name = String(body.name || '').trim();
-      const phone = normalizePhone(body.phone);
       const bio = String(body.bio || '').trim();
       const active = body.active === false ? 0 : 1;
+      const displayOnly = (body.display_only ?? body.displayOnly) ? 1 : 0;
+      let phone = normalizePhone(body.phone);
       const price = Number(body.price_per_minute || body.pricePerMinute || 1500);
-      const password = String(body.password || '') || randomPassword(8);
+      // an advertising profile has no real line and no way in: the password is random
+      // and never handed out, so nobody can log in as it
+      const password = displayOnly ? null : (String(body.password || '') || randomPassword(8));
       if (name.length < 2) return json(res, 400, { error: 'name_required', message: 'الاسم مطلوب' });
-      if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
-      if (!(price > 0)) return json(res, 400, { error: 'price_invalid', message: 'السعر لازم يكون أكبر من صفر' });
+      if (displayOnly) {
+        if (!phone) phone = displayPhone();
+      } else if (!validPhone(phone)) {
+        return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
+      }
+      if (!displayOnly && !(price > 0)) return json(res, 400, { error: 'price_invalid', message: 'السعر لازم يكون أكبر من صفر' });
       if (await db.prepare('SELECT id FROM broadcasters WHERE phone = ?').get(phone)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مستخدم' });
-      const info = await db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, price_per_minute, currency) VALUES(?, ?, ?, ?, ?, ?, ?)')
-        .run(name, phone, hashPassword(password), bio, active, price, await getSetting('currency', 'SDG'));
+      const info = await db.prepare('INSERT INTO broadcasters(name, phone, password_hash, bio, active, display_only, price_per_minute, currency) VALUES(?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(name, phone, hashPassword(password || randomPassword(24)), bio, active, displayOnly, price, await getSetting('currency', 'SDG'));
       const newId = Number(info.lastInsertRowid);
-      await setPackages(newId, Array.isArray(body.packages) && body.packages.length ? body.packages : [{ minutes: 15, price: 30000 }, { minutes: 30, price: 50000 }]);
+      if (!displayOnly) await setPackages(newId, Array.isArray(body.packages) && body.packages.length ? body.packages : [{ minutes: 15, price: 30000 }, { minutes: 30, price: 50000 }]);
       const row = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(newId);
       return json(res, 201, { broadcaster: { ...publicBroadcaster(row), phone: row.phone, packages: await packagesFor(newId) }, password });
     }
@@ -742,20 +764,28 @@ async function api(req, res, pathname, query) {
       const name = body.name !== undefined ? String(body.name).trim() : row.name;
       const bio = body.bio !== undefined ? String(body.bio).trim() : row.bio;
       const active = body.active !== undefined ? (body.active ? 1 : 0) : row.active;
-      const phone = body.phone !== undefined ? normalizePhone(body.phone) : row.phone;
+      const displayOnly = (body.display_only ?? body.displayOnly) !== undefined
+        ? ((body.display_only ?? body.displayOnly) ? 1 : 0) : (row.display_only ? 1 : 0);
+      let phone = body.phone !== undefined ? normalizePhone(body.phone) : row.phone;
       const price = body.price_per_minute !== undefined || body.pricePerMinute !== undefined
         ? Number(body.price_per_minute ?? body.pricePerMinute) : row.price_per_minute;
-      if (!validPhone(phone)) return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
-      if (!(price > 0)) return json(res, 400, { error: 'price_invalid', message: 'السعر لازم يكون أكبر من صفر' });
+      if (displayOnly) {
+        // switching a real broadcaster over to an advertising profile: drop the real
+        // line so it cannot be called back, and keep a placeholder instead
+        if (!validPhone(phone)) phone = displayPhone();
+      } else if (!validPhone(phone)) {
+        return json(res, 400, { error: 'phone_invalid', message: 'رقم التلفون ما صحيح' });
+      }
+      if (!displayOnly && !(price > 0)) return json(res, 400, { error: 'price_invalid', message: 'السعر لازم يكون أكبر من صفر' });
       if (await db.prepare('SELECT id FROM broadcasters WHERE phone = ? AND id != ?').get(phone, id)) return json(res, 409, { error: 'phone_taken', message: 'الرقم ده مستخدم' });
-      await db.prepare("UPDATE broadcasters SET name = ?, bio = ?, active = ?, phone = ?, price_per_minute = ?, updated_at = datetime('now') WHERE id = ?")
-        .run(name, bio, active, phone, price, id);
+      await db.prepare("UPDATE broadcasters SET name = ?, bio = ?, active = ?, display_only = ?, phone = ?, price_per_minute = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(name, bio, active, displayOnly, phone, price, id);
       let password = null;
-      if (body.password) {
+      if (body.password && !displayOnly) {
         password = String(body.password);
         await db.prepare('UPDATE broadcasters SET password_hash = ? WHERE id = ?').run(hashPassword(password), id);
       }
-      if (Array.isArray(body.packages)) await setPackages(id, body.packages);
+      if (Array.isArray(body.packages) && !displayOnly) await setPackages(id, body.packages);
       const updated = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(id);
       return json(res, 200, { broadcaster: { ...publicBroadcaster(updated), phone: updated.phone, packages: await packagesFor(id) }, password });
     }
@@ -855,6 +885,8 @@ async function api(req, res, pathname, query) {
       const id = Number(m[1]);
       const row = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       if (!row) return json(res, 404, { error: 'not_found' });
+      const enBc = await db.prepare('SELECT b.display_only FROM broadcasters b JOIN conversations c ON c.broadcaster_id = b.id WHERE c.id = ?').get(row.conversation_id);
+      if (enBc && enBc.display_only) return json(res, 409, { error: 'display_only', message: 'البروفايل ده إعلاني، ما بتقدر تشغل مكالمة عليه.' });
       if (row.status !== 'approved') return json(res, 409, { error: 'wrong_state', message: 'لازم توافق على التحويل أول' });
       const body = await readBody(req).catch(() => ({}));
       const on = body.enabled === false ? false : true;
@@ -994,12 +1026,33 @@ function serveStatic(rootDir, urlPath, res) {
   fs.createReadStream(filePath).pipe(res);
 }
 
+// The built Android app, served from the repo so a phone can install it straight
+// from the site. Same file that was signed against the live URL.
+const APK_PATH = path.join(__dirname, '..', 'web', 'download', 'jakhnoon.apk');
+function serveApk(req, res) {
+  let st;
+  try { st = fs.statSync(APK_PATH); } catch {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('apk not built yet');
+    return;
+  }
+  res.writeHead(200, {
+    'content-type': 'application/vnd.android.package-archive',
+    'content-length': st.size,
+    'content-disposition': 'attachment; filename="jakhnoon.apk"',
+    'cache-control': 'public, max-age=300'
+  });
+  if (req.method === 'HEAD') { res.end(); return; }
+  fs.createReadStream(APK_PATH).pipe(res);
+}
+
 function makeServer(kind) {
   return http.createServer(async (req, res) => {
     const parsed = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = parsed.pathname;
     try {
       if (pathname.startsWith('/api/')) { await api(req, res, pathname, parsed.searchParams); return; }
+      if (pathname === '/download/jakhnoon.apk') { serveApk(req, res); return; }
       if (pathname.startsWith('/shared/')) { serveStatic(path.join(WEB_DIR, 'shared'), pathname.slice('/shared'.length), res); return; }
       if (kind === 'admin') { serveStatic(path.join(WEB_DIR, 'admin'), pathname, res); return; }
       // single-port hosting: the admin panel also answers on /admin/ of the main server
