@@ -10,6 +10,8 @@ const { checkMessage } = require('./phone');
 const payments = require('./payments');
 const storage = require('./storage');
 
+// bumped on every deploy so /api/health shows which build is actually serving
+const BUILD = '2026-12-04-generic-push';
 const PORT = Number(process.env.PORT || 8090);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8091);
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -406,7 +408,9 @@ function notifyBroadcaster(id, payload) {
   const copy = (PUSH_COPY[payload && payload.kind] || (() => ({ title: 'جخنون', body: 'في حاجة جديدة في الغرفة.' })))();
   pushToBroadcaster(id, {
     title: copy.title,
-    body: (payload && payload.text) ? String(payload.text).slice(0, 120) : copy.body,
+    // never the other person's words: the shade is outside the app and anyone
+    // holding the phone reads it. the text itself shows only inside the room.
+    body: copy.body,
     data: { open: 'room', conversation_id: (payload && payload.conversationId) || '' }
   }).catch(() => {});
   const set = broadcasterSockets.get(Number(id));
@@ -426,7 +430,7 @@ async function api(req, res, pathname, query) {
 
   // stays 200 even when the database is down, so a failed health check means the
   // process itself is broken, not that Supabase is unreachable
-  if (pathname === '/api/health') return json(res, 200, { ok: true, ...dbStatus() });
+  if (pathname === '/api/health') return json(res, 200, { ok: true, build: BUILD, ...dbStatus() });
 
   if (pathname === '/api/auth/signup' && method === 'POST') {
     const body = await readBody(req);
@@ -539,7 +543,7 @@ async function api(req, res, pathname, query) {
     if (!me || me.blocked) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
   }
 
-  // the phone's push token, tied to the broadcaster account that just signed in
+  // the phone's push token, tied to whichever account (customer or broadcaster) signed in
   if (pathname === '/api/push/token' && method === 'POST') {
     if (!ctx || !['customer', 'broadcaster'].includes(ctx.role)) return json(res, 401, { error: 'unauthorized' });
     const body = await readBody(req);
@@ -663,7 +667,7 @@ async function api(req, res, pathname, query) {
       const view = messageView(row, ctx.role);
       broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
       if (ctx.role === 'customer') notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'message', conversationId: conv.id, text: 'رسالة جديدة من عميل', preview: text.slice(0, 60) });
-      if (ctx.role === 'broadcaster') pushToCustomer(conv.customer_id, { title: 'رد من المبث', body: text.slice(0, 120) || 'وصلك رد جديد.', data: { open: 'room', conversation_id: conv.id } });
+      if (ctx.role === 'broadcaster') pushToCustomer(conv.customer_id, { title: 'رد من المبث', body: 'وصلك رد جديد. افتح المحادثة.', data: { open: 'room', conversation_id: conv.id } });
       return json(res, 201, { message: view });
     }
 
@@ -687,7 +691,7 @@ async function api(req, res, pathname, query) {
     const view = messageView(row, ctx.role);
     broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
     if (ctx.role === 'customer') notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'message', conversationId: conv.id, text: 'تسجيل صوتي جديد من عميل' });
-    if (ctx.role === 'broadcaster') pushToCustomer(conv.customer_id, { title: 'رد صوتي من المبث', body: 'وصلك تسجيل صوتي جديد.', data: { open: 'room', conversation_id: conv.id } });
+    if (ctx.role === 'broadcaster') pushToCustomer(conv.customer_id, { title: 'رد صوتي من المبث', body: 'وصلك تسجيل صوتي جديد. افتح المحادثة.', data: { open: 'room', conversation_id: conv.id } });
     return json(res, 201, { message: view });
   }
 
@@ -1090,8 +1094,8 @@ async function api(req, res, pathname, query) {
       const updated = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(id);
       broadcastToConversation(updated.conversation_id, { type: 'agreement', conversationId: updated.conversation_id, agreement: agreementView(updated) });
       pushToCustomer(updated.customer_id, decision === 'approve'
-        ? { title: 'تم تأكيد الدفع', body: `وصلنا مبلغ طلبك ${updated.reference}. بنجهز المكالمة.`, data: { open: 'room', conversation_id: updated.conversation_id } }
-        : { title: 'التحويل ما اتقبلش', body: 'راجع طلبك أو كلم الإدارة من شاشة الدعم.', data: { open: 'room', conversation_id: updated.conversation_id } });
+        ? { title: 'تم تأكيد الدفع', body: 'وصلنا مبلغ طلبك. بنجهز المكالمة.', data: { open: 'room', conversation_id: updated.conversation_id } }
+        : { title: 'التحويل ما اتقبلش', body: 'راجع طلبك من التطبيق أو كلم الإدارة.', data: { open: 'room', conversation_id: updated.conversation_id } });
       return json(res, 200, { agreement: agreementView(updated) });
     }
 
