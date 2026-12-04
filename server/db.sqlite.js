@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS blocked_attempts (
 
 CREATE TABLE IF NOT EXISTS agreements (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  conversation_id INTEGER NOT NULL UNIQUE REFERENCES conversations(id),
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id),
   customer_id INTEGER NOT NULL,
   broadcaster_id INTEGER NOT NULL,
   reference TEXT NOT NULL UNIQUE,

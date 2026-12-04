@@ -171,8 +171,20 @@ const endWs = await connect(adminCall.data.token);
 await new Promise((r) => setTimeout(r, 800));
 endWs.send(JSON.stringify({ type: 'bye' }));
 await new Promise((r) => setTimeout(r, 1200));
+const afterPause = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+check('ending the call pauses it instead of burning the minutes', afterPause.status === 'call_enabled' && afterPause.remainingSeconds > 0, `status=${afterPause.status} remaining=${afterPause.remainingSeconds}s`);
+const pickup = await req(`/api/agreements/${agreementId}/call-token`, { token: custToken });
+check('a paused call can be picked up again', pickup.status === 200 && !!pickup.data.token);
+const pausedAt = afterPause.consumedSeconds;
+await new Promise((r) => setTimeout(r, 2500));
+const stillPaused = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
+check('the meter stays off while paused', stillPaused.consumedSeconds === pausedAt, `${pausedAt}s then ${stillPaused.consumedSeconds}s`);
+
+// a deliberate hard end is the only thing that throws the rest away
+endWs.send(JSON.stringify({ type: 'close' }));
+await new Promise((r) => setTimeout(r, 1200));
 const afterEnd = (await req(`/api/agreements/${agreementId}`, { token: custToken })).data.agreement;
-check('ending the call closes the request', afterEnd.status === 'completed');
+check('a deliberate hard end closes the request', afterEnd.status === 'completed');
 
 const rate = await req(`/api/agreements/${agreementId}/rating`, { method: 'POST', token: custToken, body: { stars: 5, comment: 'مكالمة مريحة ومحترمة' } });
 check('customer rates the broadcaster', rate.status === 201);
@@ -189,6 +201,24 @@ check('admin sees the rating', adminRatings.data.ratings.length >= 1 && adminRat
 
 const callAfterEnd = await req(`/api/agreements/${agreementId}/call-token`, { token: custToken });
 check('a finished call cannot be reopened', callAfterEnd.status === 409);
+
+// --- a finished call must not poison the next booking ---
+const agree2 = await req(`/api/conversations/${convId}/agree`, { method: 'POST', token: custToken, body: { package_id: pkg15.id } });
+check('a new booking opens a new agreement with a new reference', agree2.status === 200 && agree2.data.agreement.id !== agreementId && agree2.data.agreement.reference !== agree.data.agreement.reference, `old=${agree.data.agreement.reference} new=${agree2.data.agreement?.reference}`);
+check('the new booking starts with fresh minutes', agree2.data.agreement.consumedSeconds === 0 && agree2.data.agreement.remainingSeconds === agree2.data.agreement.minutes * 60);
+const agreementId2 = agree2.data.agreement.id;
+const oldStillThere = (await req('/api/admin/agreements', { token: adminToken })).data.agreements.find((a) => a.id === agreementId);
+check('the old payment record stays intact', !!oldStillThere && oldStillThere.status === 'completed' && oldStillThere.transactionRef === 'TRX-99887', JSON.stringify(oldStillThere && { status: oldStillThere.status, ref: oldStillThere.transactionRef }));
+const ratingNew = await req(`/api/agreements/${agreementId2}/rating`, { token: custToken });
+check('the old rating does not carry over to the new booking', ratingNew.status === 200 && ratingNew.data.rating === null);
+const rateNewEarly = await req(`/api/agreements/${agreementId2}/rating`, { method: 'POST', token: custToken, body: { stars: 4 } });
+check('the old rating does not block the new call', rateNewEarly.status === 409 && rateNewEarly.data.error === 'call_not_finished', JSON.stringify(rateNewEarly.data));
+
+// the overview counter counts a submitted transfer, not only an uploaded receipt
+const pay2 = await req(`/api/agreements/${agreementId2}/payment`, { method: 'POST', token: custToken, body: { method_id: agree.data.methods[0].id, reference: 'TRX-99888' } });
+check('the second booking takes its own transfer reference', pay2.status === 200 && pay2.data.agreement.status === 'payment_submitted');
+const stats2 = await req('/api/admin/stats', { token: adminToken });
+check('overview counts submitted transfers too', stats2.data.stats.receiptsPending >= 1 && stats2.data.stats.submittedOnly >= 1, JSON.stringify(stats2.data.stats));
 
 // --- chat retention: voice clips are one-play, text expires after a week ---
 const voice2 = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'voice', audio_base64: Buffer.alloc(6000, 3).toString('base64'), duration_ms: 3800, mime: 'audio/webm' } });

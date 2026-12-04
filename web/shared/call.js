@@ -111,6 +111,7 @@ async function start() {
     }
     if (msg.type === 'tick') { state.remaining = msg.remainingSeconds; paintTimer(); }
     if (msg.type === 'expired') { state.ended = true; overlay('انتهت الدقايق', 'المكالمة اتقفلت لأن الدقايق خلصت.'); }
+    if (msg.type === 'closed') { state.ended = true; overlay('المكالمة اتقفلت', 'الطرف التاني قفل المكالمة نهائياً.'); }
     if (msg.type === 'peer-left') {
       const video = document.querySelector(`video[data-peer="${msg.key}"]`);
       if (video) video.remove();
@@ -140,13 +141,35 @@ async function connectTo(key, initiator) {
   return pc;
 }
 
+// End pauses the call. The minutes he paid are not lost: the clock stops, and he can
+// pick the call up again from the chat until the paid minutes run out.
 $('end').onclick = () => {
+  const btn = $('end');
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = '1';
+    btn.textContent = '⏸؟';
+    overlay('توقف المكالمة؟', 'الدقايق اللي دفعتها بتفضل محفوظة، وتقدر تكمل من المحادثة. المكالمة بتقفل بس لما الدقايق تخلص.');
+    setTimeout(() => { btn.dataset.armed = ''; btn.textContent = '⏸'; }, 4000);
+    return;
+  }
   state.ended = true;
   try { state.ws && state.ws.send(JSON.stringify({ type: 'bye' })); } catch {}
   for (const pc of state.pcs.values()) { try { pc.close(); } catch {} }
   try { state.localStream && state.localStream.getTracks().forEach((t) => t.stop()); } catch {}
-  overlay('انتهت المكالمة', 'تقدر ترجع من المحادثة.');
-  setTimeout(() => history.length > 1 ? history.back() : location.href = '/', 1200);
+  overlay('المكالمة وقفت مؤقتاً', 'الدقايق الباقية محفوظة. ترجع تكمل من المحادثة في أي وقت قبل ما تخلص.');
+  // the deliberate hard end lives here, after the pause, with the warning on the button
+  const hard = $('hard-end');
+  if (hard && !isAdmin) {
+    hard.style.display = 'inline-flex';
+    hard.onclick = () => {
+      if (!confirm('إغلاق المكالمة نهائياً؟ الدقايق الباقية مش هتترجع.')) return;
+      try { state.ws && state.ws.send(JSON.stringify({ type: 'close' })); } catch {}
+      overlay('المكالمة اتقفلت', 'الدقايق الباقية انتهت مع الإغلاق.');
+      setTimeout(() => history.length > 1 ? history.back() : location.href = '/', 1600);
+    };
+  } else {
+    setTimeout(() => history.length > 1 ? history.back() : location.href = '/', 1600);
+  }
 };
 
 let muted = false;

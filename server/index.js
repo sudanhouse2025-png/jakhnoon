@@ -138,7 +138,8 @@ function agreementView(row) {
 async function conversationView(conv, role) {
   const broadcaster = await db.prepare('SELECT * FROM broadcasters WHERE id = ?').get(conv.broadcaster_id);
   const customer = await db.prepare('SELECT id, name FROM customers WHERE id = ?').get(conv.customer_id);
-  const agreement = await db.prepare('SELECT * FROM agreements WHERE conversation_id = ?').get(conv.id) || null;
+  // the newest booking wins: an old finished call must not hide the new one
+  const agreement = await db.prepare('SELECT * FROM agreements WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conv.id) || null;
   const last = await db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conv.id) || null;
   return {
     id: conv.id,
@@ -593,7 +594,12 @@ async function api(req, res, pathname, query) {
     if (!chosen) return json(res, 409, { error: 'no_packages', message: 'المبث ما عندو باقات. كلم الإدارة.' });
     const q = { minutes: chosen.minutes, pricePerMinute: Math.round(chosen.price / chosen.minutes), total: chosen.price, currency: broadcaster.currency || await getSetting('currency', 'SDG') };
     const flow = await getSetting('payment_flow', 'confirm_then_pay');
-    let agreement = await db.prepare('SELECT * FROM agreements WHERE conversation_id = ?').get(conv.id);
+    // only a booking that is still running counts. A finished, rejected or cancelled
+    // one stays in the table as its own payment record, and this is a new booking:
+    // new reference, fresh minutes, its own rating.
+    let agreement = await db.prepare(`SELECT * FROM agreements WHERE conversation_id = ?
+      AND status IN ('awaiting_payment', 'payment_submitted', 'receipt_uploaded', 'approved', 'call_ready', 'call_enabled')
+      ORDER BY id DESC LIMIT 1`).get(conv.id);
     if (agreement && ['approved', 'call_ready'].includes(agreement.status)) {
       return json(res, 200, { agreement: agreementView(agreement), transfer: await transferDetails(), methods: await transferMethods(), flow, next: 'status' });
     }
@@ -784,7 +790,9 @@ async function api(req, res, pathname, query) {
           messages: (await db.prepare('SELECT COUNT(*) c FROM messages').get()).c,
           blocked: (await db.prepare('SELECT COUNT(*) c FROM blocked_attempts').get()).c,
           agreements: (await db.prepare('SELECT COUNT(*) c FROM agreements').get()).c,
-          receiptsPending: (await db.prepare("SELECT COUNT(*) c FROM agreements WHERE status = 'receipt_uploaded'").get()).c
+          receiptsPending: (await db.prepare("SELECT COUNT(*) c FROM agreements WHERE status IN ('payment_submitted', 'receipt_uploaded')").get()).c,
+          receiptsOnly: (await db.prepare("SELECT COUNT(*) c FROM agreements WHERE status = 'receipt_uploaded'").get()).c,
+          submittedOnly: (await db.prepare("SELECT COUNT(*) c FROM agreements WHERE status = 'payment_submitted'").get()).c
         }
       });
     }
@@ -1320,12 +1328,27 @@ callWss.on('connection', async (ws, req) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.type === 'bye') {
+      // End is a pause, not a burn: the meter stops and the paid minutes stay on the
+      // agreement, so the same call can be picked up again from the chat. Only the
+      // clock running out closes the call for good.
       stopClock(room, key);
-      await endCallSession(room, key, party);
-      await db.prepare("UPDATE agreements SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'call_enabled'").run(key);
+      await endCallSession(room, key, `${party}_pause`);
+      await db.prepare("UPDATE agreements SET updated_at = datetime('now') WHERE id = ?").run(key);
       eachPeer(room, (other, otherKey) => {
         if (otherKey === peerKey) return;
         other.send(JSON.stringify({ type: 'peer-left', key: peerKey, party }));
+      });
+      return;
+    }
+    if (msg.type === 'close') {
+      // a deliberate hard end: the call is over and whatever minutes are left are gone.
+      // The screen warns about that before it sends this.
+      stopClock(room, key);
+      await endCallSession(room, key, `${party}_close`);
+      await db.prepare("UPDATE agreements SET status = 'completed', updated_at = datetime('now') WHERE id = ? AND status = 'call_enabled'").run(key);
+      eachPeer(room, (other, otherKey) => {
+        if (otherKey === peerKey) return;
+        other.send(JSON.stringify({ type: 'closed', by: party }));
       });
       return;
     }
