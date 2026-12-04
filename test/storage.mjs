@@ -2,6 +2,7 @@
 // so bucket creation and file round-trips are proven without the real project.
 import http from 'http';
 
+const seen = [];
 const buckets = new Set();
 const objects = new Map();
 const calls = [];
@@ -13,6 +14,7 @@ const server = http.createServer((req, res) => {
     const body = Buffer.concat(chunks);
     const url = new URL(req.url, 'http://x');
     calls.push(`${req.method} ${url.pathname}`);
+    seen.push({ ua: req.headers['user-agent'] || '', auth: req.headers.authorization || '' });
     if (req.method === 'GET' && url.pathname.startsWith('/storage/v1/bucket/')) {
       const name = decodeURIComponent(url.pathname.split('/').pop());
       if (!buckets.has(name)) { res.writeHead(404); res.end('{"error":"not found"}'); return; }
@@ -67,6 +69,9 @@ ok('download returns the same bytes', back && back.equals(audio));
 await storage.remove('voice/clip.webm');
 ok('delete removes the object', !objects.has('jakhnoon-files/voice/clip.webm'));
 ok('missing object reads as null', (await storage.get('voice/gone.webm')) === null);
+
+ok('every call names a non-browser user agent', seen.every((x) => x.ua.startsWith('jakhnoon-server')), seen.map((x) => x.ua));
+ok('every call carries the secret as a bearer token', seen.every((x) => x.auth === 'Bearer test-service-key'), seen.map((x) => x.auth));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 server.close();

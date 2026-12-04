@@ -11,6 +11,11 @@ const KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const BUCKET = process.env.SUPABASE_BUCKET || 'jakhnoon-files';
 const remote = !!(URL_BASE && KEY);
 
+// Supabase rejects a secret key (sb_secret_...) that arrives with a browser User-Agent,
+// and Node's default one is not guaranteed to be stable, so name ourselves explicitly.
+const UA = 'jakhnoon-server/1.0';
+const authHeaders = () => ({ authorization: `Bearer ${KEY}`, apikey: KEY, 'user-agent': UA });
+
 const LOCAL_ROOT = {
   voice: path.join(DATA_DIR, 'voice'),
   receipts: path.join(DATA_DIR, 'receipts')
@@ -36,8 +41,7 @@ async function put(key, buffer, mime) {
   const res = await fetch(objectUrl(key), {
     method: 'POST',
     headers: {
-      authorization: `Bearer ${KEY}`,
-      apikey: KEY,
+      ...authHeaders(),
       'content-type': mime || 'application/octet-stream',
       'x-upsert': 'true',
       'cache-control': 'max-age=3600'
@@ -54,9 +58,7 @@ async function get(key) {
     if (!fs.existsSync(file)) return null;
     return fs.readFileSync(file);
   }
-  const res = await fetch(objectUrl(key), {
-    headers: { authorization: `Bearer ${KEY}`, apikey: KEY }
-  });
+  const res = await fetch(objectUrl(key), { headers: authHeaders() });
   if (res.status === 404 || res.status === 400) return null;
   if (!res.ok) throw new Error(`storage get failed (${res.status})`);
   return Buffer.from(await res.arrayBuffer());
@@ -68,7 +70,7 @@ async function remove(key) {
     return;
   }
   try {
-    await fetch(objectUrl(key), { method: 'DELETE', headers: { authorization: `Bearer ${KEY}`, apikey: KEY } });
+    await fetch(objectUrl(key), { method: 'DELETE', headers: authHeaders() });
   } catch {}
 }
 
@@ -78,7 +80,7 @@ async function remove(key) {
 async function ensureBucket() {
   if (!remote) return { created: false, remote: false };
   const url = `${URL_BASE}/storage/v1/bucket/${encodeURIComponent(BUCKET)}`;
-  const headers = { authorization: `Bearer ${KEY}`, apikey: KEY };
+  const headers = authHeaders();
   const head = await fetch(url, { headers });
   if (head.ok) return { created: false, remote: true };
   if (head.status !== 404 && head.status !== 400) {

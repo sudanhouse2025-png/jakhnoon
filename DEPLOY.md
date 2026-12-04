@@ -15,8 +15,11 @@ wiped on every deploy and every idle spin-down.
    - `DATABASE_URL` - the pooled Postgres connection string (port 6543, "Session pooler" or
      "Transaction pooler" both work; the app opens at most 8 connections).
    - `SUPABASE_URL` - `https://<project-ref>.supabase.co`
-   - `SUPABASE_SERVICE_KEY` - the `service_role` key. Secret: it goes straight into the host's
-     environment, never into chat or the repository. It also creates the bucket.
+   - `SUPABASE_SERVICE_KEY` - the project's **secret** key (`sb_secret_...`, the replacement for
+     the old `service_role` key; legacy JWT keys still work). Secret: it goes straight into the
+     host's environment, never into chat or the repository. It also creates the bucket.
+   - The publishable key (`sb_publishable_...`, the old `anon`) is **not needed**: every page is
+     served by this server, and nothing in the browser talks to Supabase directly.
 
 The schema is created automatically on first boot (`server/schema.sql`), and first-run data
 (one admin, default settings, four sample broadcasters) is seeded if the tables are empty.
