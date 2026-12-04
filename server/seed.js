@@ -33,8 +33,8 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
   if (!await getSetting('transfer_note')) await setSetting('transfer_note', 'رقم تجريبي، بدّله من الإعدادات.');
   if (!await getSetting('transfer_methods')) {
     await setSetting('transfer_methods', JSON.stringify([
-      { id: 'bankak', name: 'بنكك', number: '0000 0000 0000', note: 'تجريبي — بدّله من الإعدادات' },
-      { id: 'wallet', name: 'محفظة موبايل', number: '0000 0000 0000', note: 'تجريبي — بدّله من الإعدادات' }
+      { id: 'bankak', name: 'بنكك', number: '', note: 'حطّ رقم الحساب من الإعدادات' },
+      { id: 'wallet', name: 'محفظة موبايل', number: '', note: 'حطّ رقم الحساب من الإعدادات' }
     ]));
   }
 

@@ -79,6 +79,20 @@ const agree = await req(`/api/conversations/${convId}/agree`, { method: 'POST', 
 check('agree on a 15-minute package at 30,000', agree.status === 200 && agree.data.next === 'transfer' && agree.data.agreement.total === 30000 && agree.data.agreement.minutes === 15, `ref=${agree.data.agreement?.reference}`);
 const agreementId = agree.data.agreement.id;
 
+// a method with no real account number cannot receive money, so it cannot be paid
+check('the app is told which methods can take a transfer', Array.isArray(agree.data.methods) && agree.data.methods.every((m) => typeof m.available === 'boolean'), JSON.stringify((agree.data.methods || []).map((m) => [m.id, m.available])));
+await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { transfer_methods: [
+  { id: 'bankak', name: 'بنكك', number: '0000 0000 0000', note: '' },
+  { id: 'wallet', name: 'محفظة موبايل', number: '', note: '' }
+] } });
+const noNumber = await req(`/api/agreements/${agreementId}/payment`, { method: 'POST', token: custToken, body: { method_id: 'bankak', reference: 'TRX-00001' } });
+check('transfer refused on a method with a placeholder number', noNumber.status === 409 && noNumber.data.error === 'method_unavailable', `status=${noNumber.status}`);
+// now the admin puts real numbers in
+await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { transfer_methods: [
+  { id: 'bankak', name: 'بنكك', number: '1234567890', note: '' },
+  { id: 'wallet', name: 'محفظة موبايل', number: '0987654321', note: '' }
+] } });
+
 const pay = await req(`/api/agreements/${agreementId}/payment`, { method: 'POST', token: custToken, body: { method_id: agree.data.methods[0].id, reference: 'TRX-99887' } });
 check('customer submits transfer reference', pay.status === 200 && pay.data.agreement.status === 'payment_submitted');
 

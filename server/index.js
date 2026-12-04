@@ -11,7 +11,7 @@ const payments = require('./payments');
 const storage = require('./storage');
 
 // bumped on every deploy so /api/health shows which build is actually serving
-const BUILD = '2026-12-04-one-login';
+const BUILD = '2026-12-04-no-placeholder-numbers';
 const PORT = Number(process.env.PORT || 8090);
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || 8091);
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -343,14 +343,27 @@ async function quote(broadcaster, minutes) {
   };
 }
 
+// A method can only take money when the admin put a real account number in it.
+// An empty number, or a placeholder of zeros (0000 0000 0000), is not an account:
+// the customer must never be shown it as something to copy, and the server must
+// never accept a transfer reference against it.
+function numberIsReal(number) {
+  const digits = String(number || '').replace(/\D/g, '');
+  return digits.length >= 6 && !/^0+$/.test(digits);
+}
 async function transferMethods() {
-  try { return JSON.parse(await getSetting('transfer_methods', '[]')); } catch { return []; }
+  try {
+    const rows = JSON.parse(await getSetting('transfer_methods', '[]'));
+    return (Array.isArray(rows) ? rows : []).map((m) => ({ ...m, available: numberIsReal(m.number) }));
+  } catch { return []; }
 }
 
 async function transferDetails() {
+  const number = await getSetting('transfer_number', '');
   return {
     name: await getSetting('transfer_name', ''),
-    number: await getSetting('transfer_number', ''),
+    // a placeholder is not an account: never hand it to a client to show or copy
+    number: numberIsReal(number) ? number : '',
     note: await getSetting('transfer_note', '')
   };
 }
@@ -786,6 +799,8 @@ async function api(req, res, pathname, query) {
     const reference = String(body.reference || '').trim();
     const method = (await transferMethods()).find((x) => x.id === methodId);
     if (!method) return json(res, 400, { error: 'method_required', message: 'اختار طريقة التحويل' });
+    // no account number on this method: nothing could have been transferred to it
+    if (!method.available) return json(res, 409, { error: 'method_unavailable', message: 'طريقة التحويل دي ما متاحة حالياً. كلم الإدارة.' });
     if (reference.length < 3) return json(res, 400, { error: 'reference_required', message: 'اكتب رقم عملية التحويل' });
     if (reference.length > 60) return json(res, 400, { error: 'reference_long', message: 'رقم العملية طويل شديد' });
     // the same transfer reference cannot pay for two different bookings
@@ -1278,7 +1293,7 @@ function serveStatic(rootDir, urlPath, res) {
 // from the site. Same file that was signed against the live URL.
 const APK_PATH = path.join(__dirname, '..', 'web', 'download', 'jakhnoon.apk');
 // the version shown on the download page, kept next to the file it describes
-const APK_VERSION = '2.2.1';
+const APK_VERSION = '2.2.2';
 function serveApk(req, res) {
   let st;
   try { st = fs.statSync(APK_PATH); } catch {

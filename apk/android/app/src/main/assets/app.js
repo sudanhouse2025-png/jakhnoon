@@ -630,12 +630,19 @@ async function openPriceSheet() {
 }
 
 function openTransferSheet(agreement) {
+  // a method with no real account number cannot take a transfer: it stays visible but
+  // marked unavailable, with no number to copy, and the server refuses it anyway
+  const all = state.methods || [];
+  const usable = all.filter((m) => m.available);
+  const none = usable.length === 0;
   const wrap = openSheet(`
     <h3>التحويل</h3>
-    <p class="muted small" style="margin-bottom:12px">حوّل ${money(agreement.total, agreement.currency)} وبعدها اكتب رقم العملية.</p>
+    ${none
+      ? `<div class="notice bad" style="margin:6px 0 12px">التحويل ما متاح حالياً — الإدارة لسه ما حطّت رقم الحساب. طلبك محفوظ، وكلم الإدارة من زر «الدعم» وبنرجعلك.</div>`
+      : `<p class="muted small" style="margin-bottom:12px">حوّل ${money(agreement.total, agreement.currency)} وبعدها اكتب رقم العملية.</p>`}
     <div class="field"><label>طريقة التحويل</label>
       <div class="stack" id="methods">
-        ${state.methods.map((m, i) => `
+        ${all.map((m, i) => (m.available ? `
           <label class="list-item" style="align-items:flex-start">
             <input type="radio" name="method" value="${escapeHtml(m.id)}" ${i === 0 ? 'checked' : ''} style="margin-top:4px">
             <div style="flex:1">
@@ -643,17 +650,33 @@ function openTransferSheet(agreement) {
               <div class="copy" style="margin-top:6px">${escapeHtml(m.number)}</div>
               ${m.note ? `<div class="muted tiny" style="margin-top:4px">${escapeHtml(m.note)}</div>` : ''}
             </div>
-          </label>`).join('')}
+          </label>` : `
+          <label class="list-item" style="align-items:flex-start;opacity:.62">
+            <div style="flex:1">
+              <div class="row"><strong>${escapeHtml(m.name)}</strong><div class="spacer"></div><span class="badge off">غير متاح</span></div>
+              <div class="muted tiny" style="margin-top:4px">ما في رقم حساب متسجل لطريقة التحويل دي، فما بتقدر تحوّل عليها.</div>
+            </div>
+          </label>`)).join('')}
       </div>
     </div>
+    ${none ? '' : `
     <div class="field"><label>رقم عملية التحويل</label>
       <input class="input" id="ref" placeholder="مثال: 123456789" autocomplete="off">
     </div>
     <div id="pay-error"></div>
     <button class="btn block" id="submit-pay">أرسل الطلب</button>
-    <p class="muted tiny" style="margin-top:10px;text-align:center">بنراجع التحويل وبنفعّل المكالمة بعد التأكد من المبلغ.</p>
+    <p class="muted tiny" style="margin-top:10px;text-align:center">بنراجع التحويل وبنفعّل المكالمة بعد التأكد من المبلغ.</p>`}
+    ${none ? `<div class="card" style="box-shadow:none;background:#f8faf9;margin-top:4px">
+        <div class="kv"><span>رقم الطلب</span><b>${escapeHtml(agreement.reference || '')}</b></div>
+        <div class="kv"><span>المبلغ</span><b>${money(agreement.total, agreement.currency)}</b></div>
+        <div class="kv"><span>الحالة</span><b><span class="badge warn">بانتظار رقم الحساب</span></b></div>
+      </div>
+      <button class="btn block line" id="close-transfer" style="margin-top:12px">تمام</button>` : ''}
   `);
-  wrap.querySelector('#submit-pay').onclick = async () => {
+  const closeBtn = wrap.querySelector('#close-transfer');
+  if (closeBtn) closeBtn.onclick = () => { closeSheet(); if (state.conv) refreshConversation(); };
+  const submitBtn = wrap.querySelector('#submit-pay');
+  if (submitBtn) submitBtn.onclick = async () => {
     const method = wrap.querySelector('input[name="method"]:checked');
     const reference = wrap.querySelector('#ref').value.trim();
     const errBox = wrap.querySelector('#pay-error');
