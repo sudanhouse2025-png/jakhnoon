@@ -103,7 +103,7 @@ function wireContact() {
 
 function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
   mount(`
-    <div class="topbar"><div class="brand"><span class="mark">ج</span><div>جخنون<small>JAKHNOON</small></div></div></div>
+    <div class="topbar"><div class="brand"><img class="mark-img" src="${LOGO_SRC}" alt="جخنون"><div>جخنون<small>JAKHNOON</small></div></div></div>
     <div class="content">
       <div class="hero" style="padding:8px 0 18px">
         <h1>أهلاً بيك في جخنون</h1>
@@ -169,7 +169,7 @@ function renderHome() {
   state.ws = api.connectWs(onWsEvent);
   mount(`
     <div class="topbar">
-      <div class="brand"><span class="mark">ج</span><div>جخنون<small>JAKHNOON</small></div></div>
+      <div class="brand"><img class="mark-img" src="${LOGO_SRC}" alt="جخنون"><div>جخنون<small>JAKHNOON</small></div></div>
       <div class="spacer"></div>
       <div class="avatar-chip">${escapeHtml((state.user?.name || '؟').slice(0, 2))}</div>
       <button class="btn sm line" id="logout">خروج</button>

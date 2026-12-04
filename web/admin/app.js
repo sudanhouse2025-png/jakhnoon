@@ -20,7 +20,7 @@ function renderLogin() {
   mount(`
     <div style="min-height:100vh;display:grid;place-items:center;padding:20px">
       <div class="card" style="width:100%;max-width:380px">
-        <div class="brand" style="margin-bottom:16px"><span class="mark">ج</span><div>جخنون<small>لوحة الإدارة</small></div></div>
+        <div class="brand" style="margin-bottom:16px"><img class="mark-img" src="/shared/logo-192.png" alt="جخنون"><div>جخنون<small>لوحة الإدارة</small></div></div>
         <div class="field"><label>اسم المستخدم</label><input class="input" id="username" value="admin"></div>
         <div class="field"><label>كلمة السر</label><input class="input" id="password" type="password"></div>
         <div id="err"></div>
@@ -62,7 +62,7 @@ function renderShell() {
   mount(`
     <div class="shell">
       <aside class="side">
-        <div class="brand"><span class="mark">ج</span><div>جخنون<small style="color:#8fb3a8">ADMIN</small></div></div>
+        <div class="brand"><img class="mark-img" src="/shared/logo-192.png" alt="جخنون"><div>جخنون<small style="color:#8fb3a8">ADMIN</small></div></div>
         <nav class="nav" id="nav">${nav.map(([id, label]) => `<button data-view="${id}">${label}</button>`).join('')}</nav>
         <div style="margin-top:24px"><button class="btn sm line" id="logout" style="width:100%;background:transparent;color:#c8dbd5;border-color:#26574a">خروج</button></div>
       </aside>

@@ -87,6 +87,8 @@ a{color:var(--blue-600);text-decoration:none}
 .input:focus{border-color:var(--blue-500);box-shadow:0 0 0 4px rgba(47,107,234,.12)}
 textarea.input{resize:vertical;min-height:92px;line-height:1.7}
 
+.mark-img{width:40px;height:40px;border-radius:13px;object-fit:cover;display:block;box-shadow:0 8px 18px -12px rgba(10,26,51,.9)}
+
 /* badges */
 .badge{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:var(--fs-11);font-weight:700;letter-spacing:.1px}
 .badge.on{background:var(--green-50);color:var(--green)}

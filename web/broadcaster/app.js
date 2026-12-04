@@ -25,7 +25,7 @@ async function boot() {
 
 function renderAuth() {
   mount(`
-    <div class="topbar"><div class="brand"><span class="mark">ج</span><div>جخنون<small>غرفة المبث</small></div></div></div>
+    <div class="topbar"><div class="brand"><img class="mark-img" src="/shared/logo-192.png" alt="جخنون"><div>جخنون<small>غرفة المبث</small></div></div></div>
     <div class="content">
       <div class="card">
         <h3 style="margin-bottom:12px">دخول المبثين</h3>
@@ -89,7 +89,7 @@ async function renderInbox() {
   const u = state.user;
   mount(`
     <div class="topbar">
-      <div class="brand"><span class="mark">ج</span><div>جخنون<small>غرفة المبث</small></div></div>
+      <div class="brand"><img class="mark-img" src="/shared/logo-192.png" alt="جخنون"><div>جخنون<small>غرفة المبث</small></div></div>
       <div class="spacer"></div>
       <button class="btn sm line" id="logout">خروج</button>
     </div>

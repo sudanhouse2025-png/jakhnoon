@@ -1,0 +1,17 @@
+import puppeteer from 'puppeteer-core';
+const BASE = 'http://localhost:8097';
+const OUT = '/downloads/jakhnoon/shots';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const b = await puppeteer.launch({ executablePath: '/opt/google/chrome/chrome', headless: 'new', args: ['--no-sandbox', '--font-render-hinting=none'] });
+const p = await b.newPage();
+await p.setViewport({ width: 430, height: 932, deviceScaleFactor: 2 });
+await p.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
+await sleep(1200);
+await p.screenshot({ path: `${OUT}/42-app-header-logo.png` });
+await p.goto(BASE + '/start', { waitUntil: 'domcontentloaded' });
+await sleep(1200);
+await p.screenshot({ path: `${OUT}/43-start-page-logo.png` });
+const icons = await p.evaluate(() => Array.from(document.querySelectorAll('link[rel="icon"]')).map((l) => l.href));
+console.log('favicon links:', JSON.stringify(icons));
+await b.close();
+console.log('shots ok');

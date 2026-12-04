@@ -1,6 +1,8 @@
 // Small API client shared by the three surfaces.
 // API base: empty on the web (same origin). The Android shell sets window.__JK_API.
 const API_BASE = (typeof window !== 'undefined' && window.__JK_API) ? window.__JK_API.replace(/\/$/, '') : '';
+// the app icon ships inside the Android bundle, so the path is relative there
+const LOGO_SRC = (typeof window !== 'undefined' && window.__JK_API) ? 'shared/logo-192.png' : '/shared/logo-192.png';
 
 // A stable id for this install/device. The Android shell exposes the real
 // ANDROID_ID through JKNative; the web falls back to a stored random id.
