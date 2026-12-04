@@ -98,6 +98,11 @@ async function renderDashboard() {
   state.stats = s.stats;
   state.agreements = a.agreements;
   const pending = a.agreements.filter((x) => x.status === 'payment_submitted');
+  const [settingsRes, usageRes] = await Promise.all([
+    api.req('/api/admin/settings').catch(() => ({ settings: {} })),
+    api.req('/api/admin/usage').catch(() => ({ usage: null }))
+  ]);
+  const cleanup = { retention_days: (settingsRes.settings || {}).retention_days || 7, usage: usageRes.usage };
   qs('#main').innerHTML = `
     <div class="head"><div><h1>نظرة عامة</h1><div class="sub">ملخص اليوم وحالة الطلبات</div></div></div>
     <div class="grid">
@@ -108,10 +113,75 @@ async function renderDashboard() {
       <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.blocked}</div><div class="l">محاولات إرسال رقم</div></div>
       <div class="stat"><div class="ico">◔</div><div class="n">${s.stats.messages}</div><div class="l">رسائل</div></div>
     </div>
+    <div class="card" style="margin-top:16px">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px">
+          <h3 style="font-size:16px">تنظيف المحادثات القديمة</h3>
+          <div class="muted small" style="margin-top:4px">بيمسح الرسائل والتسجيلات الأقدم من المدة اللي تحت، ومعاها ملفاتها من التخزين. الباقي من المحادثة يفضل كسجل إن الشات حصل.</div>
+        </div>
+        <div class="row" style="gap:8px;align-items:flex-end">
+          <div class="field" style="margin:0;width:130px"><label>مدة الاحتفاظ (أيام)</label><input class="input" id="retention" inputmode="numeric" value="${cleanup.retention_days || 7}"></div>
+          <button class="btn" id="cleanup-btn" style="background:linear-gradient(180deg,#ef5350,#c62828);box-shadow:0 12px 22px -16px rgba(198,40,40,.95)">امسح القديم الآن</button>
+        </div>
+      </div>
+      <div class="muted small" id="usage-line" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">${usageLine(cleanup.usage)}</div>
+      <div id="cleanup-msg"></div>
+    </div>
     <div class="section"><h3>بانتظار المراجعة</h3><span class="count">${pending.length}</span></div>
     ${pending.length ? pending.map(transferCard).join('') : `<div class="empty">ما في تحويلات بانتظار المراجعة.</div>`}
   `;
   wireTransferActions();
+  wireCleanup(cleanup);
+}
+
+// one compact line: how much the database and the files take, against the free tiers
+function usageLine(usage) {
+  if (!usage) return '';
+  const mb = (bytes) => bytes == null ? '—' : (bytes >= 1024 * 1024 * 1024 ? (bytes / 1024 / 1024 / 1024).toFixed(2) + ' جيجا' : (bytes / 1024 / 1024).toFixed(1) + ' ميجا');
+  const dbLimit = mb(usage.limits.database);
+  const fileLimit = mb(usage.limits.files);
+  return `الداتابيز: <b>${mb(usage.databaseBytes)}</b> من ${dbLimit} · الملفات: <b>${mb(usage.filesBytes)}</b> من ${fileLimit}`;
+}
+
+function wireCleanup(cleanup) {
+  const input = qs('#retention');
+  const msg = qs('#cleanup-msg');
+  input.onchange = async () => {
+    try {
+      const days = Number(input.value);
+      await api.req('/api/admin/settings', { method: 'POST', body: { retention_days: days } });
+      msg.innerHTML = `<div class="notice ok" style="margin-top:10px">المدة اتحفظت: ${days} يوم.</div>`;
+      setTimeout(() => { const m = qs('#cleanup-msg'); if (m) m.innerHTML = ''; }, 2500);
+    } catch (err) {
+      msg.innerHTML = `<div class="notice bad" style="margin-top:10px">${escapeHtml(err.message)}</div>`;
+    }
+  };
+  // two presses: the first arms the button, the second deletes
+  const btn = qs('#cleanup-btn');
+  let armed = null;
+  btn.onclick = async () => {
+    if (!armed) {
+      const days = Number(input.value) || cleanup.retention_days || 7;
+      armed = setTimeout(() => { armed = null; btn.textContent = 'امسح القديم الآن'; btn.style.opacity = 1; }, 5000);
+      btn.textContent = `متأكد؟ كل حاجة أقدم من ${days} يوم`;
+      btn.style.opacity = 0.85;
+      return;
+    }
+    clearTimeout(armed); armed = null;
+    btn.disabled = true;
+    try {
+      const res = await api.req('/api/admin/cleanup', { method: 'POST' });
+      msg.innerHTML = `<div class="notice ok" style="margin-top:10px">${escapeHtml(res.message)}</div>`;
+      const fresh = await api.req('/api/admin/usage');
+      const line = qs('#usage-line');
+      if (line) line.innerHTML = usageLine(fresh.usage);
+    } catch (err) {
+      msg.innerHTML = `<div class="notice bad" style="margin-top:10px">${escapeHtml(err.message)}</div>`;
+    }
+    btn.disabled = false;
+    btn.textContent = 'امسح القديم الآن';
+    btn.style.opacity = 1;
+  };
 }
 
 function transferCard(a) {
@@ -489,6 +559,10 @@ async function renderSettings() {
       <div class="field"><label>فيسبوك</label><input class="input" id="social_facebook" dir="ltr" value="${escapeHtml(s.social_facebook || '')}" placeholder="https://facebook.com/..."></div>
       <div class="field"><label>تيك توك</label><input class="input" id="social_tiktok" dir="ltr" value="${escapeHtml(s.social_tiktok || '')}" placeholder="https://tiktok.com/@..."></div>
       <div class="field"><label>يوتيوب</label><input class="input" id="social_youtube" dir="ltr" value="${escapeHtml(s.social_youtube || '')}" placeholder="https://youtube.com/@..."></div>
+      <div class="field"><label>رابط فيديو الشرح (يوتيوب أو ملف mp4) — يظهر في صفحة /start</label>
+        <input class="input" id="explainer_video" dir="ltr" value="${escapeHtml(s.explainer_video || '')}" placeholder="https://youtu.be/...">
+        <div class="muted tiny" style="margin-top:6px">لو فاضي، الصفحة بتورّي مكان الفيديو مكتوب عليه «قريباً».</div>
+      </div>
       <div id="save-msg"></div>
       <button class="btn" id="save-settings">حفظ</button>
     </div>`;
@@ -509,7 +583,7 @@ async function renderSettings() {
   qs('#save-settings').onclick = async () => {
     const flow = root.querySelector('input[name="flow"]:checked').value;
     try {
-      await api.req('/api/admin/settings', { method: 'POST', body: { payment_flow: flow, currency: qs('#currency').value, transfer_note: qs('#transfer_note').value, transfer_methods: methods, support_phone: qs('#support_phone').value.trim(), social_whatsapp: qs('#social_whatsapp').value.trim(), social_facebook_group: qs('#social_facebook_group').value.trim(), social_facebook: qs('#social_facebook').value.trim(), social_tiktok: qs('#social_tiktok').value.trim(), social_youtube: qs('#social_youtube').value.trim() } });
+      await api.req('/api/admin/settings', { method: 'POST', body: { payment_flow: flow, currency: qs('#currency').value, transfer_note: qs('#transfer_note').value, transfer_methods: methods, support_phone: qs('#support_phone').value.trim(), social_whatsapp: qs('#social_whatsapp').value.trim(), social_facebook_group: qs('#social_facebook_group').value.trim(), social_facebook: qs('#social_facebook').value.trim(), social_tiktok: qs('#social_tiktok').value.trim(), social_youtube: qs('#social_youtube').value.trim(), explainer_video: qs('#explainer_video').value.trim() } });
       qs('#save-msg').innerHTML = `<div class="notice ok" style="margin-bottom:10px">اتحفظ.</div>`;
       setTimeout(() => { const m = qs('#save-msg'); if (m) m.innerHTML = ''; }, 2500);
     } catch (err) {

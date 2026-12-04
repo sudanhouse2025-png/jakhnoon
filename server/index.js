@@ -171,8 +171,13 @@ function messageView(row, role) {
   };
 }
 
-const TEXT_TTL_DAYS = 7;
-const VOICE_TTL_DAYS = 7;
+// How long chat content is kept. The admin sets it in the panel (7 days by default);
+// the same number drives the per-message expiry and the storage sweep.
+const DEFAULT_RETENTION_DAYS = 7;
+async function retentionDays() {
+  const n = Number(await getSetting('retention_days', DEFAULT_RETENTION_DAYS));
+  return Number.isFinite(n) && n >= 1 ? Math.min(365, Math.round(n)) : DEFAULT_RETENTION_DAYS;
+}
 
 // voice clips and receipt images live in Supabase Storage in production and on the
 // data folder locally; the row keeps only the file name
@@ -186,9 +191,15 @@ async function dropVoiceFile(row) {
 }
 
 // deletes expired chat content; the conversation row stays as a record that a chat happened
-async function purgeExpired() {
+let lastSweep = 0;
+async function sweepOrphanFiles(force) {
+  if (!force && Date.now() - lastSweep < 6 * 3600 * 1000) return 0;
+  lastSweep = Date.now();
+  try { return await storage.sweep('voice', await retentionDays()); } catch (err) { console.error('storage sweep failed', err.message); return 0; }
+}
+
+async function purgeExpired({ force = false } = {}) {
   const expired = await db.prepare("SELECT * FROM messages WHERE expires_at IS NOT NULL AND expires_at <= datetime('now')").all();
-  if (!expired.length) return 0;
   const perConv = new Map();
   for (const row of expired) {
     if (row.voice_file) await dropVoiceFile(row);
@@ -198,7 +209,9 @@ async function purgeExpired() {
   for (const row of expired) await del.run(row.id);
   const mark = db.prepare("UPDATE conversations SET purged_messages = purged_messages + ?, purged_at = datetime('now') WHERE id = ?");
   for (const [convId, count] of perConv) await mark.run(count, convId);
-  return expired.length;
+  // rows are gone; clear files nothing points at any more
+  const files = await sweepOrphanFiles(force);
+  return { messages: expired.length, files };
 }
 
 // the recipient opening a voice clip burns it
@@ -206,6 +219,25 @@ async function consumeVoice(row) {
   await dropVoiceFile(row);
   await db.prepare("UPDATE messages SET voice_file = NULL, purged = 1, opened_at = datetime('now') WHERE id = ?").run(row.id);
   broadcastToConversation(row.conversation_id, { type: 'message_purged', conversationId: row.conversation_id, messageId: row.id });
+}
+
+// What the free tiers give us: 500 MB database, 1 GB stored files.
+const LIMIT_DB_BYTES = 500 * 1024 * 1024;
+const LIMIT_FILES_BYTES = 1024 * 1024 * 1024;
+async function usageInfo() {
+  let databaseBytes = null;
+  try {
+    if (dbStatus().backend === 'postgres') {
+      const row = await db.prepare('SELECT pg_database_size(current_database()) AS b').get();
+      databaseBytes = row && row.b != null ? Number(row.b) : null;
+    } else {
+      const file = path.join(DATA_DIR, 'jakhnoon.db');
+      if (fs.existsSync(file)) databaseBytes = fs.statSync(file).size;
+    }
+  } catch { databaseBytes = null; }
+  let filesBytes = null;
+  try { filesBytes = await storage.totalBytes(); } catch { filesBytes = null; }
+  return { databaseBytes, filesBytes, limits: { database: LIMIT_DB_BYTES, files: LIMIT_FILES_BYTES } };
 }
 
 function deviceOf(req, body) {
@@ -287,6 +319,14 @@ async function transferDetails() {
 }
 
 const subscribers = new Map();
+// every open room socket of each broadcaster, so a new request reaches him at once
+const broadcasterSockets = new Map();
+function notifyBroadcaster(id, payload) {
+  const set = broadcasterSockets.get(Number(id));
+  if (!set) return;
+  const text = JSON.stringify(payload);
+  for (const socket of set) { try { if (socket.readyState === 1) socket.send(text); } catch {} }
+}
 function broadcastToConversation(conversationId, payload) {
   const set = subscribers.get(conversationId);
   if (!set) return;
@@ -322,6 +362,7 @@ async function api(req, res, pathname, query) {
   if (pathname === '/api/public/info' && method === 'GET') {
     return json(res, 200, {
       supportPhone: await getSetting('support_phone', ''),
+      explainerVideo: await getSetting('explainer_video', ''),
       social: {
         facebook: await getSetting('social_facebook', ''),
         tiktok: await getSetting('social_tiktok', ''),
@@ -353,9 +394,9 @@ async function api(req, res, pathname, query) {
 
   if (pathname === '/api/auth/login' && method === 'POST') {
     const body = await readBody(req);
-    const role = String(body.role || 'customer');
+    const wantedRole = String(body.role || '').trim();
     const password = String(body.password || '');
-    if (role === 'admin') {
+    if (wantedRole === 'admin') {
       const username = String(body.username || '').trim();
       const row = await db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
       if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'بيانات الدخول ما صحيحة' });
@@ -364,13 +405,30 @@ async function api(req, res, pathname, query) {
       return json(res, 200, { token: signToken({ role: 'admin', id: row.id, scope }), user: { id: row.id, name: row.name || row.username, username: row.username, role: 'admin', scope } });
     }
     const phone = normalizePhone(body.phone);
-    const table = role === 'broadcaster' ? 'broadcasters' : 'customers';
-    const row = await db.prepare(`SELECT * FROM ${table} WHERE phone = ?`).get(phone);
-    if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' });
+    // One login for everybody: the account decides which screen opens. A caller that
+    // names a role (the old app builds, the tests) still gets that role only.
+    let role = wantedRole === 'broadcaster' || wantedRole === 'customer' ? wantedRole : null;
+    let row = null;
+    if (role) {
+      const table = role === 'broadcaster' ? 'broadcasters' : 'customers';
+      row = await db.prepare(`SELECT * FROM ${table} WHERE phone = ?`).get(phone);
+      if (!row || !verifyPassword(password, row.password_hash)) return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' });
+    } else {
+      const customer = await db.prepare('SELECT * FROM customers WHERE phone = ?').get(phone);
+      if (customer && verifyPassword(password, customer.password_hash)) { role = 'customer'; row = customer; }
+      else {
+        const bc = await db.prepare('SELECT * FROM broadcasters WHERE phone = ?').get(phone);
+        if (bc && verifyPassword(password, bc.password_hash)) { role = 'broadcaster'; row = bc; }
+      }
+      if (!role) return json(res, 401, { error: 'bad_credentials', message: 'الرقم أو كلمة السر ما صحيحة' });
+    }
     if (role === 'customer' && (row.blocked || await phoneIsBlocked(row.phone))) return json(res, 403, { error: 'account_blocked', message: 'حسابك محظور. كلم الإدارة.' });
     if (role === 'customer' && (await deviceIsBlocked(deviceOf(req, body)))) return json(res, 403, { error: 'device_blocked', message: 'الجهاز ده محظور. كلم الإدارة.' });
     if (role === 'customer') await rememberDevice(row.id, deviceOf(req, body));
-    return json(res, 200, { token: signToken({ role, id: row.id }), user: { id: row.id, name: row.name, phone: row.phone, role } });
+    const extra = role === 'broadcaster'
+      ? { active: !!row.active, bio: row.bio || '', displayOnly: !!row.display_only, packages: await packagesFor(row.id), currency: row.currency || await getSetting('currency', 'SDG') }
+      : {};
+    return json(res, 200, { token: signToken({ role, id: row.id }), user: { id: row.id, name: row.name, phone: row.phone, role, ...extra } });
   }
 
   const ctx = auth(req);
@@ -425,9 +483,15 @@ async function api(req, res, pathname, query) {
     if (!broadcaster) return json(res, 404, { error: 'not_found' });
     if (broadcaster.display_only) return json(res, 409, { error: 'display_only', message: DISPLAY_ONLY_MESSAGE });
     let conv = await db.prepare('SELECT * FROM conversations WHERE customer_id = ? AND broadcaster_id = ?').get(ctx.id, broadcaster.id);
+    let startedNow = false;
     if (!conv) {
       const info = await db.prepare('INSERT INTO conversations(customer_id, broadcaster_id) VALUES(?, ?)').run(ctx.id, broadcaster.id);
       conv = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(info.lastInsertRowid));
+      startedNow = true;
+    }
+    if (startedNow) {
+      const me = await db.prepare('SELECT name FROM customers WHERE id = ?').get(ctx.id);
+      notifyBroadcaster(broadcaster.id, { type: 'alert', kind: 'chat', conversationId: conv.id, customerName: (me && me.name) || 'عميل', text: 'عميل جديد فتح محادثة معاك' });
     }
     return json(res, 200, { conversation: await conversationView(conv, ctx.role) });
   }
@@ -471,11 +535,12 @@ async function api(req, res, pathname, query) {
         return json(res, 200, { blocked: true, message: 'ممنوع ترسل أرقام تلفون في الشات. خلي التواصل داخل التطبيق.' });
       }
       const info = await db.prepare("INSERT INTO messages(conversation_id, sender_role, sender_id, kind, body, expires_at) VALUES(?, ?, ?, ?, ?, datetime('now', ?))")
-        .run(conv.id, ctx.role, ctx.id, 'text', text, `+${TEXT_TTL_DAYS} days`);
+        .run(conv.id, ctx.role, ctx.id, 'text', text, `+${await retentionDays()} days`);
       const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(info.lastInsertRowid));
       await db.prepare("UPDATE conversations SET last_message_at = datetime('now') WHERE id = ?").run(conv.id);
       const view = messageView(row, ctx.role);
       broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
+      if (ctx.role === 'customer') notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'message', conversationId: conv.id, text: 'رسالة جديدة من عميل', preview: text.slice(0, 60) });
       return json(res, 201, { message: view });
     }
 
@@ -493,11 +558,12 @@ async function api(req, res, pathname, query) {
     const fileName = `${crypto.randomUUID()}.${ext}`;
     await storage.put(`voice/${fileName}`, buffer, mime);
     const info = await db.prepare("INSERT INTO messages(conversation_id, sender_role, sender_id, kind, body, voice_file, voice_mime, duration_ms, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))")
-      .run(conv.id, ctx.role, ctx.id, 'voice', '', fileName, mime, duration, `+${VOICE_TTL_DAYS} days`);
+      .run(conv.id, ctx.role, ctx.id, 'voice', '', fileName, mime, duration, `+${await retentionDays()} days`);
     const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(info.lastInsertRowid));
     await db.prepare("UPDATE conversations SET last_message_at = datetime('now') WHERE id = ?").run(conv.id);
     const view = messageView(row, ctx.role);
     broadcastToConversation(conv.id, { type: 'message', conversationId: conv.id, message: view });
+    if (ctx.role === 'customer') notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'message', conversationId: conv.id, text: 'تسجيل صوتي جديد من عميل' });
     return json(res, 201, { message: view });
   }
 
@@ -541,6 +607,7 @@ async function api(req, res, pathname, query) {
       agreement = await db.prepare('SELECT * FROM agreements WHERE id = ?').get(agreement.id);
     }
     broadcastToConversation(conv.id, { type: 'agreement', conversationId: conv.id, agreement: agreementView(agreement) });
+    notifyBroadcaster(conv.broadcaster_id, { type: 'alert', kind: 'request', conversationId: conv.id, text: 'عميل طلب مكالمة واتفق على باقة', status: agreement.status });
 
     if (flow === 'call_first') {
       return json(res, 200, { next: 'call', flow, agreement: agreementView(agreement) });
@@ -699,6 +766,10 @@ async function api(req, res, pathname, query) {
       // a supervisor only follows up on the requests; everything else is the owner's
       const allowed = pathname === '/api/admin/requests' || /^\/api\/admin\/requests\/\d+$/.test(pathname);
       if (!allowed) return json(res, 403, { error: 'forbidden_scope', message: 'ما عندك صلاحية للحاجة دي' });
+    }
+
+    if (pathname === '/api/admin/usage' && method === 'GET') {
+      return json(res, 200, { usage: await usageInfo() });
     }
 
     if (pathname === '/api/admin/stats' && method === 'GET') {
@@ -898,6 +969,18 @@ async function api(req, res, pathname, query) {
       return json(res, 200, { agreement: agreementView(updated) });
     }
 
+    // one press in the panel: delete everything older than the retention period now
+    if (pathname === '/api/admin/cleanup' && method === 'POST') {
+      const days = await retentionDays();
+      const result = await purgeExpired({ force: true });
+      return json(res, 200, {
+        deletedMessages: result.messages,
+        deletedFiles: result.files,
+        retentionDays: days,
+        message: (result.messages || result.files) ? `اتحذف ${result.messages} رسالة و ${result.files} ملف` : 'ما في حاجة قديمة تحذف'
+      });
+    }
+
     if (pathname === '/api/admin/settings' && method === 'GET') {
       return json(res, 200, {
         settings: {
@@ -908,6 +991,8 @@ async function api(req, res, pathname, query) {
           transfer_note: await getSetting('transfer_note', ''),
           transfer_methods: await transferMethods(),
           support_phone: await getSetting('support_phone', ''),
+          explainer_video: await getSetting('explainer_video', ''),
+          retention_days: await retentionDays(),
           social_facebook: await getSetting('social_facebook', ''),
           social_tiktok: await getSetting('social_tiktok', ''),
           social_youtube: await getSetting('social_youtube', ''),
@@ -923,7 +1008,16 @@ async function api(req, res, pathname, query) {
         if (!['confirm_then_pay', 'call_first'].includes(body.payment_flow)) return json(res, 400, { error: 'bad_value' });
         await setSetting('payment_flow', body.payment_flow);
       }
-      for (const key of ['currency', 'transfer_name', 'transfer_number', 'transfer_note', 'support_phone', 'social_facebook', 'social_tiktok', 'social_youtube', 'social_whatsapp', 'social_facebook_group']) {
+      if (body.retention_days !== undefined) {
+        const days = Number(body.retention_days);
+        if (!Number.isFinite(days) || days < 1 || days > 365) return json(res, 400, { error: 'bad_retention', message: 'مدة الاحتفاظ لازم تكون بين يوم و٣٦٥ يوم' });
+        const rounded = Math.round(days);
+        await setSetting('retention_days', rounded);
+        // re-date what is still stored onto the new window: a shorter period takes
+        // effect at once, a longer one keeps what is already there
+        await db.prepare(`UPDATE messages SET expires_at = datetime(created_at, '+${rounded} days') WHERE created_at IS NOT NULL`).run();
+      }
+      for (const key of ['currency', 'transfer_name', 'transfer_number', 'transfer_note', 'support_phone', 'explainer_video', 'social_facebook', 'social_tiktok', 'social_youtube', 'social_whatsapp', 'social_facebook_group']) {
         if (body[key] !== undefined) await setSetting(key, String(body[key]));
       }
       if (Array.isArray(body.transfer_methods)) {
@@ -941,6 +1035,8 @@ async function api(req, res, pathname, query) {
           transfer_note: await getSetting('transfer_note', ''),
           transfer_methods: await transferMethods(),
           support_phone: await getSetting('support_phone', ''),
+          explainer_video: await getSetting('explainer_video', ''),
+          retention_days: await retentionDays(),
           social_facebook: await getSetting('social_facebook', ''),
           social_tiktok: await getSetting('social_tiktok', ''),
           social_youtube: await getSetting('social_youtube', ''),
@@ -1053,6 +1149,8 @@ function makeServer(kind) {
     try {
       if (pathname.startsWith('/api/')) { await api(req, res, pathname, parsed.searchParams); return; }
       if (pathname === '/download/jakhnoon.apk') { serveApk(req, res); return; }
+      if (pathname === '/start' || pathname === '/start/') { serveStatic(path.join(WEB_DIR, 'start'), '/index.html', res); return; }
+      if (pathname === '/download' || pathname === '/download/') { res.writeHead(302, { location: '/start' }); res.end(); return; }
       if (pathname.startsWith('/shared/')) { serveStatic(path.join(WEB_DIR, 'shared'), pathname.slice('/shared'.length), res); return; }
       if (kind === 'admin') { serveStatic(path.join(WEB_DIR, 'admin'), pathname, res); return; }
       // single-port hosting: the admin panel also answers on /admin/ of the main server
@@ -1076,6 +1174,14 @@ wss.on('connection', (ws, req) => {
   if (!ctx) { ws.close(4001, 'unauthorized'); return; }
   ws.ctx = ctx;
   ws.rooms = new Set();
+  if (ctx.role === 'broadcaster') {
+    if (!broadcasterSockets.has(ctx.id)) broadcasterSockets.set(ctx.id, new Set());
+    broadcasterSockets.get(ctx.id).add(ws);
+    ws.on('close', () => {
+      const set = broadcasterSockets.get(ctx.id);
+      if (set) { set.delete(ws); if (!set.size) broadcasterSockets.delete(ctx.id); }
+    });
+  }
   ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }

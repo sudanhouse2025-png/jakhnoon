@@ -21,6 +21,8 @@ module.exports = async function seed({ db, getSetting, setSetting }) {
 
   if (!await getSetting('payment_flow')) await setSetting('payment_flow', 'confirm_then_pay');
   if (!await getSetting('currency')) await setSetting('currency', 'SDG');
+  // chat content is kept a week unless the admin changes it in the panel
+  if (!await getSetting('retention_days')) await setSetting('retention_days', 7);
   // set from the admin panel; empty means no WhatsApp button is shown
   if (await getSetting('support_phone') === undefined || await getSetting('support_phone') === null) await setSetting('support_phone', '');
   if (!await getSetting('transfer_name')) await setSetting('transfer_name', 'جخنون — تجريبي');

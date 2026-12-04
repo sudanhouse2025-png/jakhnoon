@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f5bd8">
+<title>جخنون — نزّل التطبيق</title>
+<style>
+  :root{--blue:#1f5bd8;--blue-700:#17429c;--orange:#f0862b;--ink:#0f172a;--muted:#66748c;--faint:#93a1b5;--line:#e6ecf4;--bg:#f6f8fc}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:radial-gradient(1200px 600px at 50% -10%,#e8f0ff,#f6f8fc 60%);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif;line-height:1.7}
+  .wrap{max-width:520px;margin:0 auto;padding:22px 18px 44px}
+  .brand{display:flex;align-items:center;gap:10px;justify-content:center;margin:8px 0 18px}
+  .mark{width:46px;height:46px;border-radius:14px;background:linear-gradient(160deg,#2f6bea,#17429c);color:#fff;
+    display:grid;place-items:center;font-size:22px;font-weight:800;box-shadow:0 10px 22px -12px rgba(31,91,216,.9)}
+  .brand b{font-size:20px;letter-spacing:-.3px}
+  .brand small{display:block;font-size:10px;letter-spacing:2px;color:var(--faint);font-weight:700;margin-top:-4px}
+  h1{font-size:24px;line-height:1.45;letter-spacing:-.5px;text-align:center;margin:6px 0 6px}
+  .lead{text-align:center;color:var(--muted);font-size:14px;margin:0 0 20px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:20px;box-shadow:0 18px 40px -30px rgba(15,23,42,.5);overflow:hidden}
+  /* video slot: stays an obvious empty frame until the explainer is ready */
+  .video{position:relative;aspect-ratio:16/9;background:linear-gradient(160deg,#eef4ff,#e3ecfb);display:grid;place-items:center;text-align:center}
+  .video iframe,.video video{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+  .vslot{padding:14px}
+  .vslot .play{width:56px;height:56px;border-radius:50%;background:#fff;color:var(--blue);display:grid;place-items:center;
+    margin:0 auto 10px;font-size:20px;box-shadow:0 10px 24px -14px rgba(31,91,216,.9);border:1px solid var(--line)}
+  .vslot b{display:block;font-size:15px}
+  .vslot span{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+  .body{padding:18px}
+  .btn{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;padding:15px 16px;border-radius:14px;border:0;
+    font-family:inherit;font-size:16px;font-weight:800;text-decoration:none;cursor:pointer;
+    background:linear-gradient(180deg,#2f6bea,#17429c);color:#fff;box-shadow:0 14px 26px -16px rgba(31,91,216,.95)}
+  .btn:active{transform:translateY(1px)}
+  .btn.ghost{background:#fff;color:var(--blue-700);border:1px solid #dbe5f7;box-shadow:none;font-weight:700;font-size:14px;padding:12px 14px}
+  .meta{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;font-size:12px;color:var(--faint);font-weight:600}
+  .meta .dot{width:4px;height:4px;border-radius:50%;background:#cfd9e8}
+  .rows{margin-top:16px;display:grid;gap:9px}
+  .hint{margin-top:14px;padding:12px 14px;border-radius:14px;background:#fffaf0;border:1px solid #f3e2c4;color:#7a5a1c;font-size:12.5px;font-weight:600}
+  .hint b{color:#5e4513}
+  .foot{margin-top:22px;text-align:center;font-size:12px;color:var(--faint)}
+  .foot a{color:var(--blue-700);font-weight:700;text-decoration:none}
+  .note{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">
+    <span class="mark">ج</span>
+    <div><b>جخنون</b><small>JAKHNOON</small></div>
+  </div>
+
+  <h1>اتكلم مع مبثين، صوت وفيديو</h1>
+  <p class="lead">نزّل التطبيق في دقيقة، وشوف الفيديو التمهيدي.</p>
+
+  <div class="card">
+    <div class="video" id="video-slot">
+      <div class="vslot" id="vslot">
+        <div class="play">▶</div>
+        <b>الفيديو التمهيدي</b>
+        <span>قريباً — هنا بنحط فيديو الشرح أول ما يجهز</span>
+      </div>
+    </div>
+    <div class="body">
+      <a class="btn" id="apk" href="/download/jakhnoon.apk" download>⤓ حمّل تطبيق أندرويد (APK)</a>
+      <div class="meta"><span id="size">٦٥ كيلوبايت</span><span class="dot"></span><span>الإصدار 2.0.0</span><span class="dot"></span><span>أندرويد ٧+</span></div>
+      <div class="rows">
+        <a class="btn ghost" href="/">افتح التطبيق في المتصفح</a>
+        <a class="btn ghost" href="/room/">دخول المبثين</a>
+      </div>
+      <div class="hint">بعد ما ينزل الملف، افتحه واسمح بالتثبيت <b>من مصادر غير معروفة</b> (السماح مرة واحدة بس).</div>
+    </div>
+  </div>
+
+  <div class="foot" id="foot">جخنون — مكالمات صوت وفيديو مع مبثين سودانيين.</div>
+</div>
+
+<script>
+(function () {
+  const slot = document.getElementById('video-slot');
+  const vslot = document.getElementById('vslot');
+  fetch('/api/public/info').then((r) => r.json()).then((info) => {
+    const url = (info && info.explainerVideo) || '';
+    if (url) {
+      let el;
+      const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]{6,})/);
+      if (yt) {
+        el = document.createElement('iframe');
+        el.src = 'https://www.youtube-nocookie.com/embed/' + yt[1] + '?rel=0';
+        el.allow = 'accelerometer; clipboard-write; encrypted-media; picture-in-picture; fullscreen';
+        el.allowFullscreen = true;
+        el.title = 'فيديو جخنون';
+      } else if (/\.(mp4|webm|m4v)(\?|$)/i.test(url)) {
+        el = document.createElement('video');
+        el.src = url; el.controls = true; el.playsInline = true; el.preload = 'metadata';
+      } else {
+        el = document.createElement('iframe');
+        el.src = url; el.allowFullscreen = true;
+      }
+      vslot.remove();
+      slot.appendChild(el);
+    }
+    if (info && info.supportPhone) {
+      const foot = document.getElementById('foot');
+      const a = document.createElement('a');
+      a.href = 'https://wa.me/' + String(info.supportPhone).replace(/\D/g, '');
+      a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = 'كلم الإدارة على واتساب';
+      foot.innerHTML = '';
+      foot.appendChild(a);
+    }
+  }).catch(() => {});
+
+  // show the real file size so the button is not a mystery
+  fetch('/download/jakhnoon.apk', { method: 'HEAD' }).then((r) => {
+    const n = Number(r.headers.get('content-length') || 0);
+    if (n > 0) document.getElementById('size').textContent = Math.round(n / 1024) + ' كيلوبايت';
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

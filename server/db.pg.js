@@ -22,7 +22,10 @@ function translate(sql) {
     .replace(/datetime\('now',\s*'([+-]?\d+)\s*(days?|hours?|minutes?|months?)'\)/g,
       (m, n, unit) => `to_char(now() + interval '${n} ${unit}', 'YYYY-MM-DD HH24:MI:SS')`)
     .replace(/datetime\('now',\s*\?\)/g, `to_char(now() + (?::interval), 'YYYY-MM-DD HH24:MI:SS')`)
-    .replace(/datetime\('now'\)/g, TS);
+    .replace(/datetime\('now'\)/g, TS)
+    // a column as the base: datetime(created_at, '+7 days'), used when the admin changes retention
+    .replace(/datetime\(([a-z_.]+),\s*'([+-]?\d+)\s*(days?|hours?|minutes?|months?)'\)/g,
+      (m, col, n, unit) => `to_char(${col}::timestamp + interval '${n} ${unit}', 'YYYY-MM-DD HH24:MI:SS')`);
   let i = 0;
   return out.replace(/\?/g, () => `$${++i}`);
 }

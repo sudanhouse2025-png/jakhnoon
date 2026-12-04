@@ -108,6 +108,24 @@ check('call token issued after enable', callToken.status === 200 && !!callToken.
 const bcLogin = await req('/api/auth/login', { method: 'POST', body: { role: 'broadcaster', phone: '0912345678', password: created.data.password } });
 check('broadcaster can log in with generated password', bcLogin.status === 200 && !!bcLogin.data.token);
 const bcToken = bcLogin.data.token;
+
+// one login for everyone: no role in the body, the account decides
+const autoCustomer = await req('/api/auth/login', { method: 'POST', body: { phone: '0999888777', password: 'secret123' } });
+check('a customer login with no role lands on the customer account', autoCustomer.status === 200 && autoCustomer.data.user.role === 'customer');
+const autoBc = await req('/api/auth/login', { method: 'POST', body: { phone: '0912345678', password: created.data.password } });
+check('the same login form takes a broadcaster to his room', autoBc.status === 200 && autoBc.data.user.role === 'broadcaster');
+const autoBad = await req('/api/auth/login', { method: 'POST', body: { phone: '0912345678', password: 'wrongpass' } });
+check('a wrong password is still refused on the shared login', autoBad.status === 401);
+
+// the room rings the moment a customer writes
+const roomSocket = new WebSocket(`${BASE.replace('http', 'ws')}/ws?token=${bcToken}`);
+const alerts = [];
+roomSocket.on('message', (raw) => { try { const e = JSON.parse(raw.toString()); if (e.type === 'alert') alerts.push(e); } catch {} });
+await new Promise((resolve) => { roomSocket.on('open', resolve); setTimeout(resolve, 1500); });
+await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'text', text: 'السلام عليكم، موجود؟' } });
+await new Promise((r) => setTimeout(r, 500));
+check('the room gets an instant alert on a new message', alerts.some((a) => a.kind === 'message'), JSON.stringify(alerts.map((a) => a.kind)));
+roomSocket.close();
 const bcConv = await req(`/api/conversations/${convId}`, { token: bcToken });
 check('broadcaster sees the conversation and call state', bcConv.status === 200 && bcConv.data.conversation.agreement.status === 'call_enabled');
 const bcCall = await req(`/api/agreements/${agreementId}/call-token`, { token: bcToken });
@@ -316,10 +334,52 @@ check('their open session stops working too', supOldToken.status === 403);
 const supOn = await req(`/api/admin/supervisors/${supId}`, { method: 'PATCH', token: adminToken, body: { active: true } });
 check('admin can switch them back on', supOn.status === 200 && supOn.data.supervisor.active === true);
 
+// retention: the admin sets the period, and one button wipes what is older
+const setRet = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { retention_days: 3 } });
+const retSettings = await req('/api/admin/settings', { token: adminToken });
+check('the admin sets how long chat content is kept', setRet.status === 200 && retSettings.data.settings.retention_days === 3);
+const badRet = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { retention_days: 0 } });
+check('a zero-day retention period is refused', badRet.status === 400 && badRet.data.error === 'bad_retention');
+const usage = await req('/api/admin/usage', { token: adminToken });
+check('the panel reads how much storage is used against the free limits', usage.status === 200 && usage.data.usage.limits.database === 500 * 1024 * 1024 && usage.data.usage.limits.files === 1024 * 1024 * 1024, JSON.stringify(usage.data.usage));
+
+if (!process.env.SKIP_DIRECT_DB) {
+  const fsmod = await import('node:fs');
+  const pathmod = await import('node:path');
+  const dbmod = await import('../server/db.js');
+  const db = dbmod.db || (dbmod.default && dbmod.default.db);
+  const DATA_DIR = dbmod.DATA_DIR || (dbmod.default && dbmod.default.DATA_DIR) || process.env.DATA_DIR;
+  const voiceDirEarly = pathmod.join(DATA_DIR, 'voice');
+  const baseline = new Set(fsmod.existsSync(voiceDirEarly) ? fsmod.readdirSync(voiceDirEarly) : []);
+  const clip = await req(`/api/conversations/${convId}/messages`, { method: 'POST', token: custToken, body: { kind: 'voice', audio_base64: audio, duration_ms: 3000, mime: 'audio/webm' } });
+  const voiceDir = voiceDirEarly;
+  const fresh = (fsmod.existsSync(voiceDir) ? fsmod.readdirSync(voiceDir) : []).filter((f) => !baseline.has(f));
+  check('the clip file sits in storage before cleanup', fresh.length === 1, `${fresh.length} new files`);
+  await db.prepare("UPDATE messages SET expires_at = datetime('now', '-1 day') WHERE id = ?").run(clip.data.message.id);
+  const cleanup = await req('/api/admin/cleanup', { method: 'POST', token: adminToken });
+  check('the cleanup button deletes the old messages', cleanup.status === 200 && cleanup.data.deletedMessages >= 1, cleanup.data.message);
+  const leftover = (fsmod.existsSync(voiceDir) ? fsmod.readdirSync(voiceDir) : []).filter((f) => !baseline.has(f));
+  check('the cleanup deletes the voice file too, not just the row', leftover.length === 0, `${leftover.length} new files left`);
+  const afterClean = await req(`/api/conversations/${convId}/messages`, { token: custToken });
+  check('the old clip is gone from the chat', !afterClean.data.messages.some((m) => m.id === clip.data.message.id));
+}
+
 // the built Android app is downloadable from the site itself
 const apk = await fetch(`${BASE}/download/jakhnoon.apk`);
 const apkBuf = Buffer.from(await apk.arrayBuffer());
 check('the android app downloads from the site', apk.status === 200 && apk.headers.get('content-type') === 'application/vnd.android.package-archive' && apkBuf.length > 50000, `${apkBuf.length} bytes, ${apk.headers.get('content-type')}`);
+
+// the one-link page: explainer video slot + apk download
+const startPage = await fetch(`${BASE}/start`);
+const startHtml = await startPage.text();
+check('the start page opens and offers the apk', startPage.status === 200 && startHtml.includes('/download/jakhnoon.apk') && startHtml.includes('الفيديو'), `${startHtml.length} bytes`);
+const dlRedirect = await fetch(`${BASE}/download`, { redirect: 'manual' });
+check('/download points at the start page', dlRedirect.status === 302 && dlRedirect.headers.get('location') === '/start');
+const infoEmpty = await req('/api/public/info');
+check('no explainer video yet is reported as empty', infoEmpty.data.explainerVideo === '');
+const setVideo = await req('/api/admin/settings', { method: 'POST', token: adminToken, body: { explainer_video: 'https://youtu.be/dQw4w9WgXcQ' } });
+const infoVideo = await req('/api/public/info');
+check('the admin sets the explainer video and the page can read it', setVideo.status === 200 && infoVideo.data.explainerVideo === 'https://youtu.be/dQw4w9WgXcQ');
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);

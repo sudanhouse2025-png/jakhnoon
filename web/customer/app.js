@@ -119,7 +119,8 @@ function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
         <div class="field"><label>كلمة السر</label><input class="input" id="password" type="password" placeholder="٦ حروف على الأقل"></div>
         <div id="auth-error">${notice ? `<div class="notice bad" style="margin-bottom:12px">${escapeHtml(notice)}</div>` : ''}</div>
         <button class="btn block" id="submit" style="margin-top:6px">${mode === 'signup' ? 'أنشئ الحساب' : 'دخول'}</button>
-        <p class="muted small" style="margin-top:12px;text-align:center">الرقم ده بيفضل داخل التطبيق، ما بنشاركه مع أي حد.</p>
+        ${mode === 'login' ? `<p class="muted small" style="margin-top:12px;text-align:center">نفس الدخول للمبث — الحساب بيعرف نفسه ويفتح غرفته.</p>` : ''}
+        <p class="muted small" style="margin-top:6px;text-align:center">الرقم ده بيفضل داخل التطبيق، ما بنشاركه مع أي حد.</p>
       </div>
       <a class="btn block line" href="/download/jakhnoon.apk" download style="margin-top:12px">حمّل تطبيق أندرويد (APK)</a>
       ${notice ? contactBlock(prefillPhone) : `<div class="support-row"><a class="muted small hidden" id="wa-admin" href="#" target="_blank" rel="noopener">تواصل مع الإدارة على واتساب</a></div>`}
@@ -140,7 +141,16 @@ function renderAuth(mode = 'login', notice = null, prefillPhone = '') {
         const data = await api.req('/api/auth/signup', { method: 'POST', body: { name, phone, password } });
         api.setSession(data.token, data.user);
       } else {
-        const data = await api.req('/api/auth/login', { method: 'POST', body: { role: 'customer', phone, password } });
+        const data = await api.req('/api/auth/login', { method: 'POST', body: { phone, password } });
+        if (data.user && data.user.role === 'broadcaster') {
+          // same phone and password for everyone: the account decides which screen opens
+          try {
+            localStorage.setItem('jk_token_broadcaster', data.token);
+            localStorage.setItem('jk_user_broadcaster', JSON.stringify(data.user));
+          } catch {}
+          location.href = `${API_BASE}/room/?token=${encodeURIComponent(data.token)}`;
+          return;
+        }
         api.setSession(data.token, data.user);
       }
       state.user = api.user();

@@ -7,6 +7,14 @@ const qsa = (s) => Array.from(root.querySelectorAll(s));
 const mount = (html) => { root.innerHTML = html; };
 
 async function boot() {
+  // the app hands the room its session after the single login screen
+  try {
+    const handed = new URLSearchParams(location.search).get('token');
+    if (handed) {
+      api.setSession(handed, null);
+      history.replaceState({}, '', location.pathname);
+    }
+  } catch {}
   if (!api.token()) return renderAuth();
   try {
     const me = await api.req('/api/auth/me');
@@ -59,9 +67,13 @@ function renderAuth() {
   };
   qs('#go').onclick = async () => {
     try {
-      const data = await api.req('/api/auth/login', { method: 'POST', body: { role: 'broadcaster', phone: qs('#phone').value.trim(), password: qs('#password').value } });
+      const data = await api.req('/api/auth/login', { method: 'POST', body: { phone: qs('#phone').value.trim(), password: qs('#password').value } });
       api.setSession(data.token, data.user);
       state.user = data.user;
+      if (data.user.role !== 'broadcaster') {
+        api.clear();
+        return (qs('#err') || {}).innerHTML = '<div class="notice bad" style="margin-bottom:10px">الحساب ده حساب عميل، دخّل من تطبيق العملاء.</div>';
+      }
       renderInbox();
     } catch (err) {
       qs('#err').innerHTML = `<div class="notice bad" style="margin-bottom:10px">${escapeHtml(err.message)}</div>`;
@@ -291,7 +303,48 @@ function blobToBase64(blob) {
   });
 }
 
+// instant alert: a sound, a buzz and a line on screen the moment a request lands
+function alertPing() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.setValueAtTime(660, ctx.currentTime + 0.14);
+    gain.gain.value = 0.09;
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.3);
+    setTimeout(() => { try { ctx.close(); } catch {} }, 700);
+  } catch {}
+  try { if (navigator.vibrate) navigator.vibrate([120, 70, 120]); } catch {}
+}
+
+let lastInboxRefresh = 0;
+function alertToast(evt) {
+  let box = document.getElementById('alert-toast');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'alert-toast';
+    box.className = 'alert-toast';
+    document.body.appendChild(box);
+  }
+  const title = evt.kind === 'request' ? 'طلب مكالمة جديد' : evt.kind === 'chat' ? 'محادثة جديدة' : 'رسالة جديدة';
+  box.innerHTML = `<b>${title}</b><span>${(evt.customerName || evt.preview || evt.text || '').replace(/[<>&]/g, '')}</span>`;
+  box.classList.add('show');
+  clearTimeout(alertToast.timer);
+  alertToast.timer = setTimeout(() => box.classList.remove('show'), 5000);
+}
+
 function onWsEvent(evt) {
+  if (evt.type === 'alert') {
+    alertPing();
+    alertToast(evt);
+    if (!state.conv && Date.now() - lastInboxRefresh > 1500) { lastInboxRefresh = Date.now(); renderInbox(); }
+    return;
+  }
   if (!state.conv) return;
   if (evt.type === 'message' && evt.conversationId === state.conv.id) {
     if (state.messages.some((m) => m.id === evt.message.id)) return;

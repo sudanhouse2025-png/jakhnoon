@@ -103,4 +103,65 @@ async function ensureBucket() {
   return { created: res.ok, remote: true };
 }
 
-module.exports = { put, get, remove, ensureBucket, remote, BUCKET };
+// Files left behind by rows that are already gone: list what is older than the
+// retention period and delete it, so the bucket cannot grow forever. Receipts are
+// kept on purpose, they are the payment record.
+async function sweep(prefix, days) {
+  const cutoff = Date.now() - Math.max(1, Number(days) || 7) * 86400000;
+  const removed = [];
+  if (!remote) {
+    const dir = LOCAL_ROOT[prefix];
+    if (!dir || !fs.existsSync(dir)) return 0;
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      try {
+        if (fs.statSync(file).mtimeMs < cutoff) { fs.unlinkSync(file); removed.push(`${prefix}/${name}`); }
+      } catch {}
+    }
+    return removed.length;
+  }
+  const listUrl = `${URL_BASE}/storage/v1/object/list/${encodeURIComponent(BUCKET)}`;
+  const res = await fetch(listUrl, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ prefix, limit: 1000, offset: 0, sortBy: { column: 'created_at', order: 'asc' } })
+  });
+  if (!res.ok) return 0;
+  const items = await res.json().catch(() => []);
+  for (const item of Array.isArray(items) ? items : []) {
+    const when = Date.parse(item.created_at || item.updated_at || 0);
+    if (when && when < cutoff) {
+      await remove(`${prefix}/${item.name}`);
+      removed.push(`${prefix}/${item.name}`);
+    }
+  }
+  return removed.length;
+}
+
+// How much the stored files take, for the panel readout.
+async function totalBytes() {
+  let total = 0;
+  for (const prefix of ['voice', 'receipts']) {
+    if (!remote) {
+      const dir = LOCAL_ROOT[prefix];
+      if (!dir || !fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        try { total += fs.statSync(path.join(dir, name)).size; } catch {}
+      }
+      continue;
+    }
+    const res = await fetch(`${URL_BASE}/storage/v1/object/list/${encodeURIComponent(BUCKET)}`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ prefix, limit: 1000, offset: 0 })
+    });
+    if (!res.ok) continue;
+    const items = await res.json().catch(() => []);
+    for (const item of Array.isArray(items) ? items : []) {
+      total += Number((item.metadata && item.metadata.size) || item.size || 0);
+    }
+  }
+  return total;
+}
+
+module.exports = { put, get, remove, ensureBucket, sweep, totalBytes, remote, BUCKET };

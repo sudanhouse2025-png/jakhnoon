@@ -5,3 +5,12 @@
 .agr-strip{padding:10px 14px;background:linear-gradient(180deg,#fffaf2,#fff6ea);color:#8a4e06;font-size:var(--fs-12);font-weight:700;text-align:center;border-bottom:1px solid var(--orange-100)}
 .banner{margin:0 var(--s3) var(--s2);padding:11px 14px;border-radius:var(--r-md);background:var(--red-50);color:var(--red);font-size:var(--fs-13);font-weight:700;border:1px solid #f8d5d1}
 .profile{display:flex;gap:var(--s3);align-items:center;padding:16px}
+
+/* instant alert when a request lands while the room is open */
+.alert-toast{position:fixed;top:12px;left:12px;right:12px;z-index:80;display:none;gap:4px;flex-direction:column;
+  padding:14px 16px;border-radius:16px;background:linear-gradient(180deg,#2f6bea,#17429c);color:#fff;
+  box-shadow:0 18px 36px -20px rgba(23,66,156,.95);font-size:14px}
+.alert-toast.show{display:flex;animation:toastIn .18s ease-out}
+.alert-toast b{font-size:15px}
+.alert-toast span{opacity:.9;font-size:13px}
+@keyframes toastIn{from{transform:translateY(-8px);opacity:0}to{transform:none;opacity:1}}
