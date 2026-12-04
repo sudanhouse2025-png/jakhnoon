@@ -14,5 +14,6 @@ module.exports = {
   setSetting: backend.setSetting,
   DATA_DIR: backend.DATA_DIR,
   ready: backend.ready,
+  dbStatus: backend.dbStatus,
   backend: usePg ? 'postgres' : 'sqlite'
 };

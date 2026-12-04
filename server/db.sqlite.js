@@ -203,4 +203,8 @@ ensureColumn('conversations', 'purged_at', 'TEXT');
 
 const ready = seed({ db, getSetting, setSetting });
 
-module.exports = { db, getSetting, setSetting, DATA_DIR, ready };
+function dbStatus() {
+  return { backend: 'sqlite', connected: true, error: null };
+}
+
+module.exports = { db, getSetting, setSetting, DATA_DIR, ready, dbStatus };

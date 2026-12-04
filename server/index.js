@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { db, getSetting, setSetting, DATA_DIR, ready } = require('./db');
+const { db, getSetting, setSetting, DATA_DIR, ready, dbStatus } = require('./db');
 const { hashPassword, verifyPassword, signToken, verifyToken, randomPassword } = require('./auth');
 const { checkMessage } = require('./phone');
 const payments = require('./payments');
@@ -291,7 +291,9 @@ function broadcastToConversation(conversationId, payload) {
 async function api(req, res, pathname, query) {
   const method = req.method;
 
-  if (pathname === '/api/health') return json(res, 200, { ok: true });
+  // stays 200 even when the database is down, so a failed health check means the
+  // process itself is broken, not that Supabase is unreachable
+  if (pathname === '/api/health') return json(res, 200, { ok: true, ...dbStatus() });
 
   if (pathname === '/api/auth/signup' && method === 'POST') {
     const body = await readBody(req);

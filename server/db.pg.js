@@ -112,12 +112,46 @@ async function init() {
 }
 
 const schemaReady = init();
-// Seeding runs after the schema exists; callers wait on `ready` before serving.
-const ready = (async () => {
+
+// A host that cannot reach the database should still boot: a crash loop hides the
+// reason and fails the platform health check with no way to read it from outside.
+// So the first attempt records the failure, the server starts anyway, and a retry
+// loop keeps trying until it succeeds.
+const status = { backend: 'postgres', connected: false, error: null, since: new Date().toISOString() };
+
+async function migrateAndSeed() {
   await schemaReady;
   const seed = require('./seed');
   await seed({ db, getSetting, setSetting });
+}
+
+const ready = (async () => {
+  try {
+    await migrateAndSeed();
+    status.connected = true;
+    status.error = null;
+  } catch (err) {
+    status.connected = false;
+    status.error = String((err && err.message) || err).slice(0, 200);
+    console.error('database not reachable yet:', status.error);
+    const timer = setInterval(async () => {
+      try {
+        await migrateAndSeed();
+        status.connected = true;
+        status.error = null;
+        clearInterval(timer);
+        console.log('database connected, schema ready');
+      } catch (e) {
+        status.error = String((e && e.message) || e).slice(0, 200);
+      }
+    }, 15000);
+    if (timer.unref) timer.unref();
+  }
 })();
+
+function dbStatus() {
+  return { backend: status.backend, connected: status.connected, error: status.error };
+}
 
 async function getSetting(key, fallback = null) {
   const row = await prepare('SELECT value FROM settings WHERE key = ?').get(key);
@@ -128,4 +162,4 @@ async function setSetting(key, value) {
   await prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value));
 }
 
-module.exports = { db, getSetting, setSetting, DATA_DIR, ready, translate };
+module.exports = { db, getSetting, setSetting, DATA_DIR, ready, translate, dbStatus };
