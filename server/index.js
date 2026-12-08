@@ -1293,7 +1293,7 @@ function serveStatic(rootDir, urlPath, res) {
 // from the site. Same file that was signed against the live URL.
 const APK_PATH = path.join(__dirname, '..', 'web', 'download', 'jakhnoon.apk');
 // the version shown on the download page, kept next to the file it describes
-const APK_VERSION = '2.2.2';
+const APK_VERSION = '2.3.0';
 function serveApk(req, res) {
   let st;
   try { st = fs.statSync(APK_PATH); } catch {
