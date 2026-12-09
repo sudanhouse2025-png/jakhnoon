@@ -11,8 +11,10 @@ them, chat is free, and the video call is paid by minutes and unlocked by the ad
 
 Ports are env-configurable: PORT, ADMIN_PORT.
 
-Seed logins (dev): admin `admin` / `jakhnoon123`; broadcasters `0912000001..4` / `123456`;
-customer `0999000001` / `123456`. Change them before any real use.
+Seed logins (dev only, created by `SEED_TEST=1`): admin `admin`, broadcasters `0912000001..4`,
+customer `0999000001`. The seeder prints the passwords it generated; they are never valid in
+production, where the first admin password comes from `JAKHNOON_ADMIN_PASSWORD` and the server
+refuses to start without it.
 
 ## Surfaces
 
@@ -92,8 +94,9 @@ The app is one Node 22 process: HTTP API, WebSockets, SQLite, and the uploaded f
 
 `apk/build.sh <API_BASE_URL>` builds and signs the APK. It needs JDK 17 and the Android SDK
 (`platforms;android-34`, `build-tools;34.0.0`) under `$HOME/android-sdk`; the script reads
-`$JAVA_HOME`/`$PATH`. The signing key is `apk/keystore.jks` (alias `jakhnoon`, password
-`jakhnoon`) — keep it, every future update must be signed with the same key. The API base URL is
+`$JAVA_HOME`/`$PATH`. The signing key is `apk/keystore.jks` (alias `jakhnoon`). Its password is never stored in this
+repository: the build scripts read `JK_KS_PASS` and `JK_KEY_PASS` from the environment. Keep the
+keystore file itself safe and backed up — every future update must be signed with the same key. The API base URL is
 baked into `assets/index.html` at build time.
 
 ## Not done yet
